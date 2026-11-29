@@ -1148,6 +1148,8 @@ eDVBServicePlay::eDVBServicePlay(const eServiceReference &ref, eDVBService *serv
 	}
 	m_reader_hold_timer = eTimer::create(eApp);
 	CONNECT(m_reader_hold_timer->timeout, eDVBServicePlay::readerHoldTimeout);
+	m_dmxcsa_drop_timer = eTimer::create(eApp);
+	CONNECT(m_dmxcsa_drop_timer->timeout, eDVBServicePlay::dmxcsaDropTimeout);
 	CONNECT(m_service_handler_timeshift.serviceEvent, eDVBServicePlay::serviceEventTimeshift);
 	CONNECT(m_event_handler.m_eit_changed, eDVBServicePlay::gotNewEvent);
 	CONNECT(m_subtitle_sync_timer->timeout, eDVBServicePlay::checkSubtitleTiming);
@@ -1601,6 +1603,7 @@ RESULT eDVBServicePlay::stop()
 		m_audio_channel_detector->stop();
 	m_audio_channel_detector = nullptr;
 	m_reader_hold_timer->stop();
+	m_dmxcsa_drop_timer->stop();
 	m_scramble_monitor = 0;
 	m_scramble_pid = -1;
 	m_scramble_demux = nullptr;
@@ -4516,15 +4519,60 @@ void eDVBServicePlay::softDescramblingChanged()
 {
 	bool now = isSoftDescrambled();
 
+	if (!now && m_soft_descrambled)
+	{
+		/* On a zap from one dmxcsa service to the next the module lets go of the old one
+		 * and takes the new one 0.1 - 0.4 s later ("active" 0x1 -> 0 -> 0x1). Moving our
+		 * readers to the live demux for that moment starves the module (vuultimo4k) and
+		 * makes the audio channels flicker: follow a drop only when it lasts. */
+		if (!m_dmxcsa_drop_timer->isActive())
+			m_dmxcsa_drop_timer->start(1500, true);
+		return;
+	}
+	m_dmxcsa_drop_timer->stop();
+	const eDMXCSAStatus *status = eDMXCSAStatus::getInstance();
+	const int shadow = (now && status) ? status->shadowDemux() : -1;
+	/* our readers are on the shadow demux the module uses now: leave them running */
+	const bool in_place = now && shadow >= 0 && m_readers_shadow == shadow;
+
+	if (now && now == m_soft_descrambled)
+	{
+		if (!in_place && m_readers_shadow >= 0)
+		{
+			eDebug("[eDVBServicePlay] dmxcsa moved to shadow demux %d", shadow);
+			restartLiveReaders();
+		}
+		return;
+	}
+
 	if (now != m_soft_descrambled)
 	{
 		m_soft_descrambled = now;
 		/* dmxcsa has taken the service or let it go: read where the stream now is */
 		m_readers_ready = true;
 		m_reader_hold_timer->stop();
-		restartLiveReaders();
+		if (!in_place)
+			restartLiveReaders();
 		m_event((iPlayableService*)this, evUpdatedInfo);
 	}
+}
+
+void eDVBServicePlay::dmxcsaDropTimeout()
+{
+	if (!m_soft_descrambled || isSoftDescrambled())
+		return;
+	eDebug("[eDVBServicePlay] dmxcsa let go of the service, reading the live demux");
+	m_soft_descrambled = false;
+	m_readers_ready = true;
+	m_reader_hold_timer->stop();
+	restartLiveReaders();
+	m_event((iPlayableService*)this, evUpdatedInfo);
+}
+
+/* the readers belong on the shadow demux, also during a short drop of "active" */
+bool eDVBServicePlay::readsShadow()
+{
+	return isSoftDescrambled() || (m_soft_descrambled && m_dmxcsa_drop_timer->isActive());
 }
 
 /* see servicedvb.h */
@@ -4546,7 +4594,7 @@ int eDVBServicePlay::getReaderDemux(ePtr<iDVBDemux> &demux, bool decode)
 	demux = nullptr;
 	if (mayBeSoftDescrambled())
 	{
-		if (isSoftDescrambled())
+		if (readsShadow())
 		{
 			const eDMXCSAStatus *status = eDMXCSAStatus::getInstance();
 			const int shadow = status->shadowDemux();
@@ -4559,6 +4607,7 @@ int eDVBServicePlay::getReaderDemux(ePtr<iDVBDemux> &demux, bool decode)
 				m_shadow_demux_id = shadow;
 			}
 			demux = m_shadow_demux;
+			m_readers_shadow = shadow;
 			return 0;
 		}
 		if (!m_readers_ready)
@@ -4574,6 +4623,7 @@ int eDVBServicePlay::getReaderDemux(ePtr<iDVBDemux> &demux, bool decode)
 
 void eDVBServicePlay::restartLiveReaders()
 {
+	m_readers_shadow = -1;
 	m_scramble_monitor = 0;
 	m_scramble_pid = -1;
 	m_scramble_demux = nullptr;

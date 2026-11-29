@@ -161,25 +161,34 @@ bool eDMXCSAStatus::carries(int pid) const
 	snprintf(path, sizeof(path), "/dev/dvb/adapter%d/demux%d", m_adapter, shadow);
 	int fd = ::open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 	if (fd < 0)
+	{
+		eDebug("[eDMXCSAStatus] %s: %m", path);
 		return false;
-	bool found = false;
+	}
+	/* set up as demuxtap.py does, which got data here: buffer, filter, then DMX_START */
+	ssize_t got = 0;
 	struct dmx_pes_filter_params flt = {};
 	flt.pid = pid;
 	flt.input = DMX_IN_FRONTEND;
 	flt.output = DMX_OUT_TAP;	/* the PES tap: on vuultimo4k the TS tap gives nothing for audio here */
 	flt.pes_type = DMX_PES_OTHER;
-	flt.flags = DMX_IMMEDIATE_START;
-	if (::ioctl(fd, DMX_SET_PES_FILTER, &flt) == 0)
+	flt.flags = 0;
+	::ioctl(fd, DMX_SET_BUFFER_SIZE, 256 * 1024);
+	if (::ioctl(fd, DMX_SET_PES_FILTER, &flt) == 0 && ::ioctl(fd, DMX_START) == 0)
 	{
 		struct pollfd pfd = { fd, POLLIN, 0 };
-		unsigned char buf[2048];
-		for (int i = 0; i < 4 && !found; ++i)
-			if (::poll(&pfd, 1, 50) > 0 && ::read(fd, buf, sizeof(buf)) > 0)
-				found = true;
+		unsigned char buf[4096];
+		for (int i = 0; i < 6 && got <= 0; ++i)	/* up to ~0.3 s */
+			if (::poll(&pfd, 1, 50) > 0)
+				got = ::read(fd, buf, sizeof(buf));
 		::ioctl(fd, DMX_STOP);
 	}
+	else
+		eDebug("[eDMXCSAStatus] demux%d pid %04x: filter: %m", shadow, pid);
 	::close(fd);
-	return found;
+	if (got <= 0)
+		eDebug("[eDMXCSAStatus] demux%d carries no data on pid %04x", shadow, pid);
+	return got > 0;
 }
 
 bool eDMXCSAStatus::isEnabled() const

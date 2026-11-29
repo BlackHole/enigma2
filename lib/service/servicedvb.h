@@ -241,6 +241,10 @@ protected:
 	bool m_dmxcsa_seen = false;	/* the module's shadow demux was found to carry this service */
 	int m_shadow_demux_id = -1;
 	void checkShadowCarries();
+	ePtr<eTimer> m_dmxcsa_drop_timer;	/* follow dmxcsa letting go only when it lasts */
+	void dmxcsaDropTimeout();
+	bool readsShadow();
+	int m_readers_shadow = -1;	/* the shadow demux our readers were put on, -1 none */
 	ePtr<eTimer> m_reader_hold_timer;
 	ePtr<iDVBDemux> m_shadow_demux;
 	const iDVBDemux *m_scramble_demux = nullptr;
