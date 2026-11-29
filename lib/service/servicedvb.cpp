@@ -4694,6 +4694,18 @@ void eDVBServicePlay::video_event(struct iTSMPEGDecoder::videoEvent event)
 			// The picture is there: dmxcsa has decided by now.
 			if (isSoftDescrambled() != m_soft_descrambled)
 				softDescramblingChanged();	/* readers to the shadow demux, icon */
+			else if (m_readers_shadow >= 0)
+			{
+				/* Between two dmxcsa services "active" may not change at all, while the module
+				 * moves to its other shadow demux: the readers started on the old one. */
+				const eDMXCSAStatus *status = eDMXCSAStatus::getInstance();
+				const int shadow = status ? status->shadowDemux() : -1;
+				if (shadow >= 0 && shadow != m_readers_shadow)
+				{
+					eDebug("[eDVBServicePlay] dmxcsa moved to shadow demux %d", shadow);
+					restartLiveReaders();
+				}
+			}
 			if (!m_readers_ready)
 			{
 				m_readers_ready = true;
