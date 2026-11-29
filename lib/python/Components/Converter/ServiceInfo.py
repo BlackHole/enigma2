@@ -1,4 +1,4 @@
-from enigma import eAVSwitch, iServiceInformation, iPlayableService, eServiceReference
+from enigma import eAVSwitch, eDVBCSAEngine, iServiceInformation, iPlayableService, eServiceReference
 from Components.Converter.Converter import Converter
 from Components.Converter.Poll import Poll
 from Components.Converter.VAudioInfo import StdAudioDesc
@@ -311,6 +311,13 @@ FEATURE_ICON_MAPPING = {
 }
 
 
+def isDmxCSA(info):
+	# sIsSoftCSA is set by either software descrambler. Only one can be active:
+	# SoftCSA needs libdvbcsa loaded in enigma2, so without it the dmxcsa kernel
+	# module is the one descrambling the service.
+	return info.getInfo(iServiceInformation.sIsSoftCSA) == 1 and not eDVBCSAEngine.isAvailable()
+
+
 def isSubtitlesAvailable(service):
 	subtitle = service and service.subtitle()
 	subtitlelist = subtitle and subtitle.getSubtitleList()
@@ -429,18 +436,19 @@ class ServiceInfo(Poll, Converter):
 	IS_VIDEO_AVC = 51
 	IS_VIDEO_HEVC = 52
 	IS_SOFTCSA = 53
-	IS_STREAM_RELAY = 54
-	IS_AUDIO_CODEC = 55
-	IS_AUDIO_CHANNEL = 56
-	IS_VIDEO_CODEC_ICON = 57
-	IS_AUDIO_CHANNELS_ICON = 58
-	AUDIO_CHANNELS = 59
-	AUDIO_CODEC = 60
-	AUDIO_CODEC_ICON = 61
-	AUDIO_CODEC_CHANNELS = 62
-	IS_SUBTITLES_ICON = 63
-	IS_TELETEXT_ICON = 64
-	IS_ASPECT_ICON = 65
+	IS_DMXCSA = 54
+	IS_STREAM_RELAY = 55
+	IS_AUDIO_CODEC = 56
+	IS_AUDIO_CHANNEL = 57
+	IS_VIDEO_CODEC_ICON = 58
+	IS_AUDIO_CHANNELS_ICON = 59
+	AUDIO_CHANNELS = 60
+	AUDIO_CODEC = 61
+	AUDIO_CODEC_ICON = 62
+	AUDIO_CODEC_CHANNELS = 63
+	IS_SUBTITLES_ICON = 64
+	IS_TELETEXT_ICON = 65
+	IS_ASPECT_ICON = 66
 
 	# Skin type name -> (type, events that make the converter update).
 	# The IS_AUDIO_CODEC and IS_AUDIO_CHANNEL types are looked up through AUDIO_CODEC_TYPES and AUDIO_CHANNEL_TYPES instead.
@@ -451,6 +459,7 @@ class ServiceInfo(Poll, Converter):
 		"IsStereo": (IS_STEREO, EVENTS_INFO),
 		"IsCrypted": (IS_CRYPTED, EVENTS_INFO),
 		"IsSoftCSA": (IS_SOFTCSA, EVENTS_INFO),
+		"IsDmxCSA": (IS_DMXCSA, EVENTS_INFO),
 		"IsStreamRelay": (IS_STREAM_RELAY, EVENTS_INFO),
 		"IsWidescreen": (IS_WIDESCREEN, EVENTS_SIZE_INFO),
 		"IsNotWidescreen": (IS_NOT_WIDESCREEN, EVENTS_SIZE_INFO),
@@ -523,6 +532,7 @@ class ServiceInfo(Poll, Converter):
 		IS_STEREO: "boolStereo",
 		IS_CRYPTED: "boolCrypted",
 		IS_SOFTCSA: "boolSoftCSA",
+		IS_DMXCSA: "boolDmxCSA",
 		IS_STREAM_RELAY: "boolStreamRelay",
 		SUBSERVICES_AVAILABLE: "boolSubservices",
 		HAS_HBBTV: "boolHBBTV",
@@ -765,6 +775,9 @@ class ServiceInfo(Poll, Converter):
 	def boolSoftCSA(self, service, info):
 		return info.getInfo(iServiceInformation.sIsSoftCSA) == 1
 
+	def boolDmxCSA(self, service, info):
+		return isDmxCSA(info)
+
 	def boolStreamRelay(self, service, info):
 		refstr = info.getInfoString(iServiceInformation.sServiceref)
 		return "9999" in refstr or "17999" in refstr and "127.0.0.1" in refstr or "localhost" in refstr or "0.0.0.0" in refstr and info.getInfo(iServiceInformation.sIsCrypted) == 1
@@ -980,7 +993,7 @@ class ServiceInfo(Poll, Converter):
 		icon = "clear"
 		if info.getInfo(iServiceInformation.sIsCrypted) == 1:
 			if info.getInfo(iServiceInformation.sIsSoftCSA) == 1:
-				icon = "softcsa"
+				icon = "dmxcsa" if isDmxCSA(info) else "softcsa"
 			else:
 				refstr = info.getInfoString(iServiceInformation.sServiceref)
 				if "9999" in refstr or "17999" in refstr and "127.0.0.1" in refstr or "localhost" in refstr or "0.0.0.0" in refstr:
