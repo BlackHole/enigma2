@@ -1150,6 +1150,8 @@ eDVBServicePlay::eDVBServicePlay(const eServiceReference &ref, eDVBService *serv
 	CONNECT(m_reader_hold_timer->timeout, eDVBServicePlay::readerHoldTimeout);
 	m_dmxcsa_drop_timer = eTimer::create(eApp);
 	CONNECT(m_dmxcsa_drop_timer->timeout, eDVBServicePlay::dmxcsaDropTimeout);
+	m_timeshift_start_timer = eTimer::create(eApp);
+	CONNECT(m_timeshift_start_timer->timeout, eDVBServicePlay::timeshiftStartTimeout);
 	CONNECT(m_service_handler_timeshift.serviceEvent, eDVBServicePlay::serviceEventTimeshift);
 	CONNECT(m_event_handler.m_eit_changed, eDVBServicePlay::gotNewEvent);
 	CONNECT(m_subtitle_sync_timer->timeout, eDVBServicePlay::checkSubtitleTiming);
@@ -3071,9 +3073,55 @@ RESULT eDVBServicePlay::startTimeshift()
 	m_timeshift_enabled = 1;
 
 	updateTimeshiftPids();
-	m_record->start();
+	{
+		struct timespec ts;
+		clock_gettime(CLOCK_MONOTONIC, &ts);
+		m_timeshift_defer_until_us = (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000 + 10000000;	/* 10 s at most */
+	}
+	if (!deferTimeshiftRecorder())
+		m_record->start();
 
 	return 0;
+}
+
+/* dmxcsa: true when the timeshift recorder has to wait, the timer then tries again.
+ * The module holds the decoder start for ~3 s after it took a service, and a recorder on
+ * the live demux started in that time starves it (vuultimo4k, black picture). The recorder
+ * still records the live demux, only later: the shadow demux carries just the decoded PIDs,
+ * on its PES tap, which is no timeshift file. */
+bool eDVBServicePlay::deferTimeshiftRecorder()
+{
+	static const int64_t HOLD_US = 4000000;	/* the module's ~3 s and some */
+	m_timeshift_start_timer->stop();
+	if (!mayBeSoftDescrambled())
+		return false;
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	const int64_t now_us = (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+	if (now_us >= m_timeshift_defer_until_us)
+		return false;
+	int64_t wait_us;
+	if (m_soft_descrambled && m_dmxcsa_taken_us)
+		wait_us = m_dmxcsa_taken_us + HOLD_US - now_us;	/* taken: until its hold is over */
+	else if (!m_readers_ready)
+		wait_us = 500000;	/* not decided yet: look again */
+	else
+		return false;	/* not taken by dmxcsa */
+	if (wait_us <= 0)
+		return false;
+	if (now_us + wait_us > m_timeshift_defer_until_us)
+		wait_us = m_timeshift_defer_until_us - now_us;
+	eDebug("[eDVBServicePlay] dmxcsa takes the service: timeshift recorder starts in %d ms", (int)(wait_us / 1000));
+	m_timeshift_start_timer->start((int)(wait_us / 1000) + 1, true);
+	return true;
+}
+
+void eDVBServicePlay::timeshiftStartTimeout()
+{
+	if (!m_timeshift_enabled || !m_record || deferTimeshiftRecorder())
+		return;
+	eDebug("[eDVBServicePlay] timeshift recorder starts");
+	m_record->start();
 }
 
 void eDVBServicePlay::recordEvent(int event) {
@@ -3100,6 +3148,7 @@ RESULT eDVBServicePlay::stopTimeshift(bool swToLive)
 {
 	if (!m_timeshift_enabled)
 		return -1;
+	m_timeshift_start_timer->stop();
 
 	// IMPORTANT: Stop the timeshift recorder BEFORE switching to live!
 	// Otherwise the SoftDecoder starts and allocates resources, then the old
@@ -4547,6 +4596,12 @@ void eDVBServicePlay::softDescramblingChanged()
 	if (now != m_soft_descrambled)
 	{
 		m_soft_descrambled = now;
+		if (now)
+		{
+			struct timespec ts;
+			clock_gettime(CLOCK_MONOTONIC, &ts);
+			m_dmxcsa_taken_us = (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+		}
 		/* dmxcsa has taken the service or let it go: read where the stream now is */
 		m_readers_ready = true;
 		m_reader_hold_timer->stop();
@@ -4716,6 +4771,12 @@ void eDVBServicePlay::video_event(struct iTSMPEGDecoder::videoEvent event)
 			// The picture is there: say once more who descrambles it.
 			if (isSoftDescrambled())
 			{
+				if (!m_dmxcsa_taken_us)
+				{
+					struct timespec ts;
+					clock_gettime(CLOCK_MONOTONIC, &ts);
+					m_dmxcsa_taken_us = (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+				}
 				m_soft_descrambled = true;
 				m_event((iPlayableService*)this, evUpdatedInfo);
 			}
