@@ -1,4 +1,7 @@
 #include <fcntl.h>
+#include <linux/dvb/dmx.h>
+#include <poll.h>
+#include <sys/ioctl.h>
 #include <linux/netlink.h>
 #include <stdlib.h>
 #include <string.h>
@@ -139,6 +142,44 @@ void eDMXCSAStatus::readUevent(int)
 		else if (!strcmp(what, "badcw"))
 			event(demux, evBadCw);
 	}
+}
+
+int eDMXCSAStatus::shadowDemux() const
+{
+	int shadow = -1;
+	if (!isLoaded() || CFile::parseInt(&shadow, "/sys/module/dmxcsa/parameters/shadow") < 0)
+		return -1;
+	return shadow;
+}
+
+bool eDMXCSAStatus::carries(int pid) const
+{
+	const int shadow = shadowDemux();
+	if (shadow < 0 || pid <= 0 || pid >= 0x1fff)
+		return false;
+	char path[64];
+	snprintf(path, sizeof(path), "/dev/dvb/adapter%d/demux%d", m_adapter, shadow);
+	int fd = ::open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	if (fd < 0)
+		return false;
+	bool found = false;
+	struct dmx_pes_filter_params flt = {};
+	flt.pid = pid;
+	flt.input = DMX_IN_FRONTEND;
+	flt.output = DMX_OUT_TAP;	/* the PES tap: on vuultimo4k the TS tap gives nothing for audio here */
+	flt.pes_type = DMX_PES_OTHER;
+	flt.flags = DMX_IMMEDIATE_START;
+	if (::ioctl(fd, DMX_SET_PES_FILTER, &flt) == 0)
+	{
+		struct pollfd pfd = { fd, POLLIN, 0 };
+		unsigned char buf[2048];
+		for (int i = 0; i < 4 && !found; ++i)
+			if (::poll(&pfd, 1, 50) > 0 && ::read(fd, buf, sizeof(buf)) > 0)
+				found = true;
+		::ioctl(fd, DMX_STOP);
+	}
+	::close(fd);
+	return found;
 }
 
 bool eDMXCSAStatus::isEnabled() const

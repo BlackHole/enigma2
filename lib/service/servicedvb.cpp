@@ -4482,7 +4482,8 @@ bool eDVBServicePlay::isSoftDescrambled()
 	if (!status || m_is_pvr || m_is_stream || m_service_handler.getDataDemux(demux) || !demux)
 		return false;
 	demux->getCADemuxID(id);
-	return status->isActive(id);
+	/* "active" is not always set (dmxcsa 2.0-preview2), see checkShadowCarries() */
+	return status->isActive(id) || m_dmxcsa_seen;
 }
 
 void eDVBServicePlay::softDescramblingEvent(int demux, int what)
@@ -4548,10 +4549,15 @@ int eDVBServicePlay::getReaderDemux(ePtr<iDVBDemux> &demux, bool decode)
 		if (isSoftDescrambled())
 		{
 			const eDMXCSAStatus *status = eDMXCSAStatus::getInstance();
-			if (status->shadowDemux() < 0)
+			const int shadow = status->shadowDemux();
+			if (shadow < 0)
 				return -1;
-			if (!m_shadow_demux)
-				m_shadow_demux = new eDVBDemux(status->adapter(), status->shadowDemux());
+			/* the module picks the shadow demux per service */
+			if (!m_shadow_demux || m_shadow_demux_id != shadow)
+			{
+				m_shadow_demux = new eDVBDemux(status->adapter(), shadow);
+				m_shadow_demux_id = shadow;
+			}
 			demux = m_shadow_demux;
 			return 0;
 		}
@@ -4581,10 +4587,35 @@ void eDVBServicePlay::restartLiveReaders()
 	updateScrambleMonitor();
 }
 
+/* The module does not always mark the service in /sys/module/dmxcsa/active: see whether its
+ * shadow demux carries the video (or audio) of this service. Only meaningful once data flows,
+ * i.e. at the first picture or later. */
+void eDVBServicePlay::checkShadowCarries()
+{
+	const eDMXCSAStatus *status = eDMXCSAStatus::getInstance();
+	if (!status || m_dmxcsa_seen || !mayBeSoftDescrambled())
+		return;
+	eDVBServicePMTHandler::program program;
+	if (m_service_handler.getProgramInfo(program))
+		return;
+	int pid = !program.videoStreams.empty() ? program.videoStreams[0].pid : (!program.audioStreams.empty() ? program.audioStreams[0].pid : -1);
+	if (status->carries(pid))
+	{
+		eDebug("[eDVBServicePlay] dmxcsa shadow demux %d carries pid %04x: descrambled by dmxcsa", status->shadowDemux(), pid);
+		m_dmxcsa_seen = true;
+	}
+}
+
 void eDVBServicePlay::readerHoldTimeout()
 {
 	if (m_readers_ready)
 		return;
+	checkShadowCarries();
+	if (isSoftDescrambled() != m_soft_descrambled)
+	{
+		softDescramblingChanged();	/* readers to the shadow demux */
+		return;
+	}
 	eDebug("[eDVBServicePlay] dmxcsa did not take the service, reading the live demux");
 	m_readers_ready = true;
 	restartLiveReaders();
@@ -4631,7 +4662,10 @@ void eDVBServicePlay::video_event(struct iTSMPEGDecoder::videoEvent event)
 				m_soft_decoder_video_info_valid = true;
 				m_event((iPlayableService*)this, evUpdatedInfo);
 			}
-			// The picture is there: dmxcsa has decided by now.
+			// The picture is there: dmxcsa has decided by now, and data flows if it took the service.
+			checkShadowCarries();
+			if (isSoftDescrambled() != m_soft_descrambled)
+				softDescramblingChanged();	/* readers to the shadow demux, icon */
 			if (!m_readers_ready)
 			{
 				m_readers_ready = true;
