@@ -238,9 +238,7 @@ protected:
 	void restartLiveReaders();
 	void readerHoldTimeout();
 	bool m_readers_ready = false;
-	bool m_dmxcsa_seen = false;	/* the module's shadow demux was found to carry this service */
 	int m_shadow_demux_id = -1;
-	void checkShadowCarries();
 	ePtr<eTimer> m_dmxcsa_drop_timer;	/* follow dmxcsa letting go only when it lasts */
 	void dmxcsaDropTimeout();
 	bool readsShadow();
