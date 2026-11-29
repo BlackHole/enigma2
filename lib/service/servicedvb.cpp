@@ -1594,8 +1594,21 @@ RESULT eDVBServicePlay::start()
 
 RESULT eDVBServicePlay::stop()
 {
+	/* Release our own readers of the live stream first. While dmxcsa descrambles the
+	 * service they hold filters on its shadow demux, and when the decoder is taken
+	 * back from the module below, those must be gone, or the stop blocks (vuultimo4k). */
 	if (m_audio_channel_detector)
 		m_audio_channel_detector->stop();
+	m_audio_channel_detector = nullptr;
+	m_reader_hold_timer->stop();
+	m_scramble_monitor = 0;
+	m_scramble_pid = -1;
+	m_scramble_demux = nullptr;
+	releaseLiveBitrate();
+#ifdef HAS_SOFTWARE_HDR_DETECTION
+	if (m_hdr_detector) { m_hdr_detector->stop(); m_hdr_detector = 0; }
+#endif
+	m_shadow_demux = nullptr;
 
 		/* add bookmark for last play position */
 		/* m_cutlist_enabled bit 2 is the "don't remember bit" */
@@ -1635,15 +1648,6 @@ RESULT eDVBServicePlay::stop()
 	stopTimeshift(); /* in case time shift was enabled, remove buffer etc. */
 
 	cleanupSoftwareDescrambling();
-
-	m_scramble_monitor = 0;
-	m_scramble_pid = -1;
-
-	releaseLiveBitrate();
-
-#ifdef HAS_SOFTWARE_HDR_DETECTION
-	if (m_hdr_detector) { m_hdr_detector->stop(); m_hdr_detector = 0; }
-#endif
 
 	m_service_handler_timeshift.free();
 	m_service_handler.free();
