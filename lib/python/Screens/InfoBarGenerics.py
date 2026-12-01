@@ -438,7 +438,20 @@ class HideVBILine(Screen):
 		Screen.__init__(self, session)
 
 
-class SecondInfoBar(Screen, HelpableScreen):
+class NowNext:  # now/next events of the current service, used by SecondInfoBar and InfoBarEPG
+	def getNowNext(self):
+		service = self.session.nav.getCurrentService()
+		info = service and service.info()
+		self.epglist = [event for event in (info.getEvent(0), info.getEvent(1)) if event] if info else []
+
+	def eventViewCallback(self, setEvent, setService, val):  # used for now/next displaying
+		epglist = self.epglist
+		if len(epglist) > 1:
+			epglist[0], epglist[1] = epglist[1], epglist[0]
+			setEvent(epglist[0])
+
+
+class SecondInfoBar(Screen, HelpableScreen, NowNext):
 	ADD_TIMER = 0
 	REMOVE_TIMER = 1
 
@@ -520,26 +533,6 @@ class SecondInfoBar(Screen, HelpableScreen):
 			else:
 				self["key_green"].setText(_("Green Panel"))
 			self.setEvent(self.event)
-
-	def getNowNext(self):
-		epglist = []
-		service = self.session.nav.getCurrentService()
-		info = service and service.info()
-		ptr = info and info.getEvent(0)
-		if ptr:
-			epglist.append(ptr)
-		ptr = info and info.getEvent(1)
-		if ptr:
-			epglist.append(ptr)
-		self.epglist = epglist
-
-	def eventViewCallback(self, setEvent, setService, val):  # used for now/next displaying
-		epglist = self.epglist
-		if len(epglist) > 1:
-			tmp = epglist[0]
-			epglist[0] = epglist[1]
-			epglist[1] = tmp
-			setEvent(epglist[0])
 
 	def prevEvent(self):
 		if self.cbFunc is not None:
@@ -1757,7 +1750,7 @@ class SimpleServicelist:
 		return self.services[self.current]
 
 
-class InfoBarEPG:
+class InfoBarEPG(NowNext):
 	""" EPG - Opens an EPG list when the showEPGList action fires """
 
 	def __init__(self):
@@ -2019,18 +2012,6 @@ class InfoBarEPG:
 	def openSimilarList(self, eventId, refstr):
 		self.session.open(EPGSelectionSimilar, refstr, eventId=eventId)
 
-	def getNowNext(self):
-		epglist = []
-		service = self.session.nav.getCurrentService()
-		info = service and service.info()
-		ptr = info and info.getEvent(0)
-		if ptr:
-			epglist.append(ptr)
-		ptr = info and info.getEvent(1)
-		if ptr:
-			epglist.append(ptr)
-		self.epglist = epglist
-
 	def __evEventInfoChanged(self):
 		if self.is_now_next:
 			self.getNowNext()
@@ -2089,14 +2070,6 @@ class InfoBarEPG:
 				self.eventView = self.session.openWithCallback(eventViewClosed, EventViewEPGSelect, epglist[0], ServiceReference(ref), self.eventViewCallback, self.openSingleServiceEPG, self.openMultiServiceEPG, self.openSimilarList)
 			else:
 				self.eventView = self.session.openWithCallback(eventViewClosed, EventViewSimple, epglist[0], ServiceReference(ref))
-
-	def eventViewCallback(self, setEvent, setService, val):  # used for now/next displaying
-		epglist = self.epglist
-		if len(epglist) > 1:
-			tmp = epglist[0]
-			epglist[0] = epglist[1]
-			epglist[1] = tmp
-			setEvent(epglist[0])
 
 
 class InfoBarRdsDecoder:
