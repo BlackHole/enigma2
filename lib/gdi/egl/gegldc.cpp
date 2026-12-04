@@ -2690,9 +2690,6 @@ gEGLDC::gEGLDC(INativeWindowProvider* window_provider, int width, int height) : 
 		}
 		width = xres;
 		height = yres;
-#ifdef DREAMNEXTGEN
-		window_provider = new AmlogicWindowProvider(width, height);
-#endif
 	}
 
 	m_window_provider = window_provider;

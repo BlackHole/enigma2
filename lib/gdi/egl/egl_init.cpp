@@ -51,7 +51,7 @@ class gEGLDCAutoInit : protected eAutoInit
 		INativeWindowProvider *provider = nullptr;
 
 		eDebug("[gEGLDC-trace] initNow: start (BOXTYPE=%s MACHINEBUILD=%s)", BOXTYPE, MACHINEBUILD);
-		eDebug("[gEGLDC-trace] compile-time macros: DREAMNEXTGEN=%d HAVE_DREAMBOX_EGL=%d HAVE_GBQUAD_EGL=%d HAVE_VUPLUS_EGL=%d HAVE_HISI_MALI_EGL=%d HAVE_NXPL_NO_NXCLIENT=%d HAVE_EGL=%d",
+		eDebug("[gEGLDC-trace] compile-time macros: HAVE_GBQUAD_EGL=%d HAVE_VUPLUS_EGL=%d HAVE_HISI_MALI_EGL=%d HAVE_NXPL_NO_NXCLIENT=%d HAVE_EGL=%d",
 #ifdef HAVE_GBQUAD_EGL
 			1,
 #else
@@ -88,7 +88,7 @@ class gEGLDCAutoInit : protected eAutoInit
 		provider = new HisiWindowProvider();
 #else
 		// Fallback for other platforms (SDL/Wayland) once implemented
-		// For now, if not HWDREAMONE/HAVE_DREAMBOX_EGL, we don't have a default provider here
+		// For now we don't have a default provider here
 		// unless we add SDLWindowProvider or WaylandWindowProvider detection.
 #endif
 
