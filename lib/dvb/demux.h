@@ -169,6 +169,7 @@ public:
 	int getFirstPTS(pts_t &pts);
 	void setTargetFD(int fd) { m_fd_dest = fd; m_dest_is_file = -1; }
 	void enableAccessPoints(bool enable) { m_ts_parser.enableAccessPoints(enable); }
+
 protected:
 	int asyncWrite(int len);
 	/* override */ int writeData(int len);
@@ -239,7 +240,6 @@ public:
 
 	RESULT connectEvent(const sigc::slot<void(int)> &event, ePtr<eConnection> &conn);
 
-	void setMinWrite(size_t size) override;
 	void setServiceFilter(int serviceId, int pmtPid, bool shared) override;
 private:
 	RESULT startPID(int pid);

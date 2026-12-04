@@ -284,6 +284,18 @@ protected:
 	void restartLiveReaders();
 	void readerHoldTimeout();
 	bool m_readers_ready = false;
+	int m_shadow_demux_id = -1;
+	ePtr<eTimer> m_dmxcsa_drop_timer;	/* follow dmxcsa letting go only when it lasts */
+	void dmxcsaDropTimeout();
+	bool readsShadow();
+	int m_readers_shadow = -1;	/* the shadow demux our readers were put on, -1 none */
+	/* dmxcsa holds the decoder start for ~3 s when it takes a service; a timeshift recorder
+	 * started on the live demux in that time starves it (vuultimo4k): start it after that */
+	int64_t m_dmxcsa_taken_us = 0;
+	int64_t m_timeshift_defer_until_us = 0;
+	ePtr<eTimer> m_timeshift_start_timer;
+	bool deferTimeshiftRecorder();
+	void timeshiftStartTimeout();
 	ePtr<eTimer> m_reader_hold_timer;
 	ePtr<iDVBDemux> m_shadow_demux;
 	const iDVBDemux *m_scramble_demux = nullptr;
@@ -361,6 +373,7 @@ protected:
 	bool m_bitrate_failed = false;
 	int getLiveBitrate(bool audio);
 	void releaseLiveBitrate();
+
 		/* radiotext */
 	ePtr<eDVBRdsDecoder> m_rds_decoder;
 	ePtr<eConnection> m_rds_decoder_event_connection;
@@ -381,13 +394,9 @@ protected:
 
 	virtual ePtr<iTsSource> createTsSource(eServiceReferenceDVB &ref, int packetsize = 188);
 
-	ePtr<eConnection> m_con_record_event;
-	void recordEvent(int event);
 
 	// Audio cache helper
 	void updateAudioCache(int apid, int apidtype);
-private:
-	bool m_stream_corruption_detected;
 };
 
 class eStaticServiceDVBBouquetInformation: public iStaticServiceInformation

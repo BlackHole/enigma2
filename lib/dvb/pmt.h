@@ -165,7 +165,6 @@ public:
 	void free();
 	void addCaHandler();
 	void removeCaHandler();
-	bool isCiConnected();
 private:
 	bool m_have_cached_program;
 	program m_cached_program;

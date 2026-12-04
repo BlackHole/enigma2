@@ -44,7 +44,7 @@ from Screens.VirtualKeyBoard import VirtualKeyBoard
 from ServiceReference import ServiceReference
 from Tools.Alternatives import GetWithAlternative
 from Tools.BoundFunction import boundFunction
-from Tools.Directories import sanitizeFilename, isPluginInstalled
+from Tools.Directories import fileWriteLine, sanitizeFilename, isPluginInstalled
 from Tools.LoadPixmap import LoadPixmap
 import Tools.Notifications
 from Tools.NumericalTextInput import NumericalTextInput
@@ -54,7 +54,7 @@ import Tools.Transponder
 try:
 	from Plugins.SystemPlugins.PiPServiceRelation.plugin import getRelationDict
 	plugin_PiPServiceRelation_installed = True
-except:
+except ImportError:
 	plugin_PiPServiceRelation_installed = False
 
 profile("ChannelSelection.py after imports")
@@ -209,15 +209,6 @@ def removed_userbouquets_available():
 	return False
 
 
-from Screens.Screen import ScreenSummary
-
-
-class BouquetSelectionBoxSummary(ScreenSummary):
-	def __init__(self, session, parent):
-		ScreenSummary.__init__(self, session, parent)
-		self.skinName = ["ScreenSummary"]
-
-
 class BouquetSelectionBox(Screen):
 	def __init__(self, session, title=None, onlyDeleted=False, greenText=None):
 		Screen.__init__(self, session)
@@ -238,9 +229,6 @@ class BouquetSelectionBox(Screen):
 		}, -2)
 
 		self.setTitle(self.title)
-
-	def createSummary(self):
-		return BouquetSelectionBoxSummary
 
 	def keySave(self):
 		self.close([x[0][1] for x in self["config"].list if x[0][3]])
@@ -382,7 +370,7 @@ class ChannelContextMenu(Screen):
 						if config.ParentalControl.hideBlacklist.value and not parentalControl.sessionPinCached and config.ParentalControl.storeservicepin.value != "never":
 							_append_when_current_valid(current, menu, actions, (_("Unhide parental control services"), self.unhideParentalServices), level=0, key="bullet")
 				else:
-					if 'FROM SATELLITES' in current_root.getPath() and current and _("Services") in eServiceCenter.getInstance().info(current).getName(current):
+					if 'FROM SATELLITES' in current_root.getPath() and (info := eServiceCenter.getInstance().info(current)) and _("Services") in info.getName(current):
 						unsigned_orbpos = current.getUnsignedData(4) >> 16
 						if unsigned_orbpos == 0xFFFF:
 							_append_when_current_valid(current, menu, actions, (_("Remove cable services"), self.removeSatelliteServices), level=0, key="bullet")
@@ -511,7 +499,7 @@ class ChannelContextMenu(Screen):
 		cur = self.csel.getCurrentSelection()
 		if cur and cur.valid():
 			name = eServiceCenter.getInstance().info(cur).getName(cur) or ServiceReference(cur).getServiceName() or ""
-			name = name.replace('\xc2\x86', '').replace('\xc2\x87', '')
+			name = name.replace('\x86', '').replace('\x87', '')
 			return name
 		return ""
 
@@ -681,9 +669,7 @@ class ChannelContextMenu(Screen):
 			del self.session.pip
 			if SystemInfo["LCDMiniTVPiP"] and int(config.lcd.minitvpipmode.value) >= 1:
 				print("[LCDMiniTV] disable PIP")
-				f = open("/proc/stb/lcd/mode", "w")
-				f.write(config.lcd.minitvmode.value)
-				f.close()
+				fileWriteLine("/proc/stb/lcd/mode", config.lcd.minitvmode.value)
 		self.session.pip = self.session.instantiateDialog(PictureInPicture)
 		self.session.pip.setAnimationMode(0)
 		self.session.pip.show()
@@ -696,27 +682,17 @@ class ChannelContextMenu(Screen):
 				self.session.pip.servicePath[1] = currentBouquet
 				if SystemInfo["LCDMiniTVPiP"] and int(config.lcd.minitvpipmode.value) >= 1:
 					print("[LCDMiniTV] enable PIP")
-					f = open("/proc/stb/lcd/mode", "w")
-					f.write(config.lcd.minitvpipmode.value)
-					f.close()
-					f = open("/proc/stb/vmpeg/1/dst_width", "w")
-					f.write("0")
-					f.close()
-					f = open("/proc/stb/vmpeg/1/dst_height", "w")
-					f.write("0")
-					f.close()
-					f = open("/proc/stb/vmpeg/1/dst_apply", "w")
-					f.write("1")
-					f.close()
+					fileWriteLine("/proc/stb/lcd/mode", config.lcd.minitvpipmode.value)
+					fileWriteLine("/proc/stb/vmpeg/1/dst_width", "0")
+					fileWriteLine("/proc/stb/vmpeg/1/dst_height", "0")
+					fileWriteLine("/proc/stb/vmpeg/1/dst_apply", "1")
 				self.close(True)
 			else:
 				self.session.pipshown = False
 				del self.session.pip
 				if SystemInfo["LCDMiniTVPiP"] and int(config.lcd.minitvpipmode.value) >= 1:
 					print("[LCDMiniTV] disable PIP")
-					f = open("/proc/stb/lcd/mode", "w")
-					f.write(config.lcd.minitvmode.value)
-					f.close()
+					fileWriteLine("/proc/stb/lcd/mode", config.lcd.minitvmode.value)
 				self.session.openWithCallback(self.close, MessageBox, _("Could not open picture in picture"), MessageBox.TYPE_ERROR)
 
 	def addServiceToBouquetSelected(self):
@@ -918,7 +894,7 @@ class SelectionEventInfo:
 		try:
 			service.newService(cur)
 			self["Event"].newEvent(service.event)
-		except:
+		except Exception:
 			pass
 
 
@@ -950,7 +926,7 @@ class ChannelSelectionEPG(InfoBarButtonSetup, HelpableScreen):
 		self["dialogactions"].setEnabled(False)
 
 	def getKeyFunctions(self, key):
-		selection = eval("config.misc.ButtonSetup." + key + ".value.split(',')")
+		selection = getattr(config.misc.ButtonSetup, key).value.split(",")
 		selected = []
 		for x in selection:
 			function = list(function for function in getButtonSetupFunctions() if function[1] == x and function[2] == "EPG")
@@ -1131,7 +1107,7 @@ class ChannelSelectionEdit:
 		cur = self.getCurrentSelection()
 		if cur and cur.valid():
 			name = eServiceCenter.getInstance().info(cur).getName(cur) or ServiceReference(cur).getServiceName() or ""
-			name = name.replace('\xc2\x86', '').replace('\xc2\x87', '')
+			name = name.replace('\x86', '').replace('\x87', '')
 			if name:
 				self.session.openWithCallback(self.renameEntryCallback, VirtualKeyBoard, title=_("Please enter a new name:"), text=name)
 		else:
@@ -1165,10 +1141,10 @@ class ChannelSelectionEdit:
 	def addMarker(self, name):
 		current = self.servicelist.getCurrent()
 		mutableList = self.getMutableList()
-		cnt = 0
-		while mutableList:
-			str = '1:64:%d:0:0:0:0:0:0:0::%s' % (cnt, name)
-			ref = eServiceReference(str)
+		if not mutableList:
+			return
+		for cnt in range(65536):  # the number makes the marker unique in the bouquet
+			ref = eServiceReference('1:64:%d:0:0:0:0:0:0:0::%s' % (cnt, name))
 			if current and current.valid():
 				if not mutableList.addService(ref, current):
 					self.servicelist.addService(ref, True)
@@ -1178,7 +1154,8 @@ class ChannelSelectionEdit:
 				self.servicelist.addService(ref, True)
 				mutableList.flushChanges()
 				break
-			cnt += 1
+		else:
+			print("[ChannelSelection] add marker", name, "failed")
 
 	def addAlternativeServices(self):
 		cur_service = ServiceReference(self.getCurrentSelection())
@@ -1213,7 +1190,7 @@ class ChannelSelectionEdit:
 				else:
 					print("[ChannelSelection] get mutable list for new created alternatives failed")
 			else:
-				print("[ChannelSelection] add", str, "to", cur_root.getServiceName(), "failed")
+				print("[ChannelSelection] add", new_ref.ref.toString(), "to", cur_root.getServiceName(), "failed")
 		else:
 			print("[ChannelSelection] bouquetlist is not editable")
 
@@ -1249,7 +1226,7 @@ class ChannelSelectionEdit:
 					self.servicelist.addService(new_bouquet_ref)
 					self.servicelist.resetRoot()
 			else:
-				print("[ChannelSelection] add", str, "to bouquets failed")
+				print("[ChannelSelection] add", new_bouquet_ref.toString(), "to bouquets failed")
 		else:
 			print("[ChannelSelection] bouquetlist is not editable")
 
@@ -2204,6 +2181,7 @@ class ChannelSelectionBase(Screen, HelpableScreen):
 
 
 HISTORYSIZE = 20
+ageRatingRe = re.compile(r"\s*\(?\b(?:18|16|12|7|6|0)\+\)?")  # (18+), 16+ ... as a word of its own, not the end of 100+
 
 # config for lastservice
 config.tv = ConfigSubsection()
@@ -2277,10 +2255,12 @@ class ChannelSelection(ChannelSelectionEdit, ChannelSelectionBase, ChannelSelect
 		self.lastChannelRootTimer.callback.append(self.__onCreate)
 		self.lastChannelRootTimer.start(100, True)
 		self.pipzaptimer = eTimer()
+		self.pipzaptimer.callback.append(self.hidePipzapMessage)
 		self.onClose.append(self.__onClose)
 		self.onZapping = []
 
 	def __onClose(self):
+		config.usage.multibouquet.removeNotifier(self.multibouquet_config_changed)
 		# clear the instance value so the skin reloader works correctly
 		if type(self) is ChannelSelection:
 			ChannelSelection.instance = None
@@ -2430,7 +2410,7 @@ class ChannelSelection(ChannelSelectionEdit, ChannelSelectionBase, ChannelSelect
 		ref = self.getCurrentSelection()
 		try:
 			doClose = not config.usage.servicelistpreview_mode.value or ref == self.session.nav.getCurrentlyPlayingServiceOrGroup()
-		except:
+		except Exception:
 			doClose = False
 
 		if self.startServiceRef is None and not doClose:
@@ -2496,14 +2476,11 @@ class ChannelSelection(ChannelSelectionEdit, ChannelSelectionBase, ChannelSelect
 	def showPipzapMessage(self):
 		time = int(config.usage.infobar_timeout.value)
 		if time:
-			self.pipzaptimer.callback.append(self.hidePipzapMessage)
 			self.pipzaptimer.startLongTimer(time)
 		self.session.pip.active()
 
 	def hidePipzapMessage(self):
-		if self.pipzaptimer.isActive():
-			self.pipzaptimer.callback.remove(self.hidePipzapMessage)
-			self.pipzaptimer.stop()
+		self.pipzaptimer.stop()
 		self.session.pip.inactive()
 
 	# called from infoBar and channelSelected
@@ -2543,6 +2520,8 @@ class ChannelSelection(ChannelSelectionEdit, ChannelSelectionBase, ChannelSelect
 			self.setCurrentSelection(nref)
 			if self.startServiceRef is None or nref != self.startServiceRef:
 				self.addToHistory(nref)
+			else:
+				self.updateHistoryPath(nref)   # (the bouquet it is played from now)
 			self.rootChanged = False
 			self.revertMode = None
 
@@ -2556,6 +2535,8 @@ class ChannelSelection(ChannelSelectionEdit, ChannelSelectionBase, ChannelSelect
 				config.servicelist.lastmode.save()
 				if self.startServiceRef is None or nref != self.startServiceRef:
 					self.addToHistory(nref)
+				else:
+					self.updateHistoryPath(nref)   # (the bouquet it is played from now)
 				if self.dopipzap:
 					self.setCurrentSelection(self.session.pip.getCurrentService())
 				else:
@@ -2594,6 +2575,16 @@ class ChannelSelection(ChannelSelectionEdit, ChannelSelectionBase, ChannelSelect
 				del self.history[0]
 				hlen -= 1
 			self.history_pos = hlen - 1
+
+	def updateHistoryPath(self, ref):
+		"""The bouquet a service is played from goes with its entry in the history (one entry per service, see addToHistory).
+		A service that is not added to the history again (the one that is playing, selected in the list of another bouquet)
+		kept the bouquet it was played from before: the history (previous channel, history back) then went back to that one."""
+		if self.servicePath:
+			for entry in self.history:
+				if entry[-1] == ref:
+					entry[:] = self.servicePath[:] + [ref]
+					break
 
 	def historyBack(self):
 		hlen = len(self.history)
@@ -2900,18 +2891,10 @@ class PiPZapSelection(ChannelSelection):
 					self.setCurrentSelection(ref)
 					if SystemInfo["LCDMiniTVPiP"] and int(config.lcd.minitvpipmode.value) >= 1:
 						print("[LCDMiniTV] enable PIP")
-						f = open("/proc/stb/lcd/mode", "w")
-						f.write(config.lcd.minitvpipmode.value)
-						f.close()
-						f = open("/proc/stb/vmpeg/1/dst_width", "w")
-						f.write("0")
-						f.close()
-						f = open("/proc/stb/vmpeg/1/dst_height", "w")
-						f.write("0")
-						f.close()
-						f = open("/proc/stb/vmpeg/1/dst_apply", "w")
-						f.write("1")
-						f.close()
+						fileWriteLine("/proc/stb/lcd/mode", config.lcd.minitvpipmode.value)
+						fileWriteLine("/proc/stb/vmpeg/1/dst_width", "0")
+						fileWriteLine("/proc/stb/vmpeg/1/dst_height", "0")
+						fileWriteLine("/proc/stb/vmpeg/1/dst_apply", "1")
 					self.close(True)
 				else:
 					self.pipzapfailed = True
@@ -2919,9 +2902,7 @@ class PiPZapSelection(ChannelSelection):
 					del self.session.pip
 					if SystemInfo["LCDMiniTVPiP"] and int(config.lcd.minitvpipmode.value) >= 1:
 						print("[LCDMiniTV] disable PIP")
-						f = open("/proc/stb/lcd/mode", "w")
-						f.write(config.lcd.minitvmode.value)
-						f.close()
+						fileWriteLine("/proc/stb/lcd/mode", config.lcd.minitvmode.value)
 					self.close(None)
 
 	def cancel(self):
@@ -2931,9 +2912,7 @@ class PiPZapSelection(ChannelSelection):
 			del self.session.pip
 			if SystemInfo["LCDMiniTVPiP"] and int(config.lcd.minitvpipmode.value) >= 1:
 				print("[LCDMiniTV] disable PIP")
-				f = open("/proc/stb/lcd/mode", "w")
-				f.write(config.lcd.minitvmode.value)
-				f.close()
+				fileWriteLine("/proc/stb/lcd/mode", config.lcd.minitvmode.value)
 		self.correctChannelNumber()
 		self.close(None)
 
@@ -3042,6 +3021,7 @@ class ChannelSelectionRadio(ChannelSelectionEdit, ChannelSelectionBase, ChannelS
 		tmp = [x for x in config.radio.lastroot.value.split(';') if x != '']
 		current = [x.toString() for x in self.servicePath]
 		if tmp != current or self.rootChanged:
+			del self.servicePathRadio[:]
 			cnt = 0
 			for i in tmp:
 				self.servicePathRadio.append(eServiceReference(i))
@@ -3213,7 +3193,7 @@ class HistoryZapSelector(Screen, HelpableScreen):
 					if eventName is None:
 						eventName = ""
 					else:
-						eventName = eventName.replace('(18+)', '').replace('18+', '').replace('(16+)', '').replace('16+', '').replace('(12+)', '').replace('12+', '').replace('(7+)', '').replace('7+', '').replace('(6+)', '').replace('6+', '').replace('(0+)', '').replace('0+', '')
+						eventName = ageRatingRe.sub("", eventName).strip()
 					# if config.plugins.SetupZapSelector.event.value == "2":
 					descriptionName = event.getShortDescription()
 					if descriptionName is None or descriptionName == "":

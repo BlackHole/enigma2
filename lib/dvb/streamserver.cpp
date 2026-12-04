@@ -169,6 +169,13 @@ void eStreamClient::notifier(int what)
 				if (serviceref.substr(0, 10) == "file?file=") /* convert openwebif stream reqeust back to serviceref */
 					serviceref = std::string("1:0:1:0:0:0:0:0:0:0:") + serviceref.substr(10);
 
+				/* older images mark StreamRelay source requests with ?srsid=<n>, drop it */
+				pos = serviceref.find("?srsid=");
+				if (pos == std::string::npos)
+					pos = serviceref.find("&srsid=");
+				if (pos != std::string::npos)
+					serviceref.erase(pos, std::string::npos);
+
 				pos = serviceref.find('?');
 				if (pos == std::string::npos)
 				{

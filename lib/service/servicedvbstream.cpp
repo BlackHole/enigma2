@@ -1,5 +1,4 @@
 #include <lib/service/servicedvbstream.h>
-#include <lib/base/esimpleconfig.h>
 #include <lib/dvb/demux.h>
 #include <lib/base/eerror.h>
 #include <lib/dvb/db.h>
@@ -62,6 +61,7 @@ void eDVBServiceStream::serviceEvent(int event)
 			doPrepare();
 		else if (m_want_record) /* doRecord can be called from Prepared and Recording state */
 			doRecord();
+
 		break;
 	}
 	case eDVBServicePMTHandler::eventMisconfiguration:
@@ -116,15 +116,8 @@ int eDVBServiceStream::doPrepare()
 		m_stream_ait = eConfigManager::getConfigBoolValue("config.streaming.stream_ait");
 		m_pids_active.clear();
 		m_state = statePrepared;
+		eDVBServicePMTHandler::serviceType servicetype = m_stream_ecm ? eDVBServicePMTHandler::scrambled_streamserver : eDVBServicePMTHandler::streamserver;
 		bool descramble = eConfigManager::getConfigBoolValue("config.streaming.descramble", true);
-		// Use scrambled_streamserver when descrambling is enabled (default) so the
-		// CA descriptors are parsed for descrambling.
-		// When stream_ecm is true, ECM PIDs are also included in the stream
-		eDVBServicePMTHandler::serviceType servicetype;
-		if (descramble || m_stream_ecm)
-			servicetype = eDVBServicePMTHandler::scrambled_streamserver;
-		else
-			servicetype = eDVBServicePMTHandler::streamserver;
 		return m_service_handler.tune(m_ref, 0, 0, 0, NULL, servicetype, descramble);
 	}
 	return 0;
@@ -145,7 +138,6 @@ int eDVBServiceStream::doRecord()
 		return 0; /* try it again when we are tuned in */
 	}
 
-	// Check if PMT is available
 	eDVBServicePMTHandler::program program;
 	bool have_program_info = (m_service_handler.getProgramInfo(program) == 0);
 
@@ -172,10 +164,7 @@ int eDVBServiceStream::doRecord()
 			return -1;
 		}
 
-		if (m_ref.path.empty())
-			demux->createTSRecorder(m_record, /*packetsize*/ 188, /*streaming*/ true);
-		else
-			demux->createTSRecorder(m_record, /*packetsize*/ 188, /*streaming*/ false);
+		demux->createTSRecorder(m_record, /*packetsize*/ 188, /*streaming*/ true);
 		if (!m_record)
 		{
 			eDebug("[eDVBServiceStream] no ts recorder available.");

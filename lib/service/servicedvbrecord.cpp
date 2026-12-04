@@ -188,15 +188,10 @@ RESULT eDVBServiceRecord::stop()
 {
 	if (!m_simulate)
 		eDebug("[eDVBServiceRecord] stop recording!");
-
-	// Stop the recorder thread before closing the target and saving the cutlist.
-	if (m_state == stateRecording && m_record)
-	{
-		m_record->stop();
-	}
-
 	if (m_state == stateRecording)
 	{
+		if (m_record)
+			m_record->stop();
 		if (m_target_fd >= 0)
 		{
 			::close(m_target_fd);
@@ -329,7 +324,7 @@ int eDVBServiceRecord::doRecord()
 			::close(fd);
 			return errNoDemuxAvailable;
 		}
-		demux->createTSRecorder(m_record, m_packet_size, false);
+		demux->createTSRecorder(m_record, m_packet_size);
 		if (!m_record)
 		{
 			eDebug("[eDVBServiceRecord] no ts recorder available.");

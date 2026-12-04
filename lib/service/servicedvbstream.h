@@ -9,6 +9,8 @@
 
 #include <lib/service/servicedvb.h>
 
+// Forward declaration
+
 class eDVBServiceStream: public eDVBServiceBase, public sigc::trackable
 {
 	DECLARE_REF(eDVBServiceStream);
@@ -34,6 +36,7 @@ private:
 	std::set<int> m_pids_active;
 
 	int m_target_fd;
+
 
 	int doPrepare();
 	int doRecord();
