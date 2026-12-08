@@ -113,6 +113,12 @@ class NSCommon:
 	def installFailed(self, answer=None):
 		self.updateService()
 
+	def setupClosed(self, *args):
+		if args and args[0] is True:  # "exit all"
+			self.close(True)
+		else:
+			self.updateService()
+
 	def operationComplete(self, reboot=False):
 		if reboot:
 			Notifications.AddNotification(TryQuitMainloop, 2)
@@ -2267,7 +2273,7 @@ class NetworkInadyn(NSCommon, Screen):
 			cb(title, status_summary, autostartstatus_summary)
 
 	def setupinadyn(self):
-		self.session.openWithCallback(self.updateService, NetworkInadynSetup)
+		self.session.openWithCallback(self.setupClosed, NetworkInadynSetup)
 
 	def inaLog(self):
 		self.session.open(NetworkInadynLog)
@@ -2522,7 +2528,7 @@ class NetworkuShare(NSCommon, Screen):
 			cb(title, status_summary, autostartstatus_summary)
 
 	def setupushare(self):
-		self.session.openWithCallback(self.updateService, NetworkuShareSetup)
+		self.session.openWithCallback(self.setupClosed, NetworkuShareSetup)
 
 	def ushareLog(self):
 		self.session.open(NetworkuShareLog)
@@ -2880,7 +2886,7 @@ class NetworkMiniDLNA(NSCommon, Screen):
 			cb(title, status_summary, autostartstatus_summary)
 
 	def setupminidlna(self):
-		self.session.openWithCallback(self.updateService, NetworkMiniDLNASetup)
+		self.session.openWithCallback(self.setupClosed, NetworkMiniDLNASetup)
 
 	def minidlnaLog(self):
 		self.session.open(NetworkMiniDLNALog)
