@@ -2195,6 +2195,7 @@ class NetworkInadyn(NSCommon, Screen):
 		self.Console = Console()
 		self.ConsoleB = Console(binary=True)
 		self.service_name = "inadyn-mt"
+		self.my_inadyn_run = False  # until updateService has read the state
 		self.onLayoutFinish.append(self.InstallCheck)
 		self.reboot_at_end = False
 
@@ -2425,6 +2426,7 @@ class NetworkuShare(NSCommon, Screen):
 		self.Console = Console()
 		self.ConsoleB = Console(binary=True)
 		self.service_name = "ushare"
+		self.my_ushare_run = False  # until updateService has read the state
 		self.onLayoutFinish.append(self.InstallCheck)
 		self.reboot_at_end = False
 
@@ -2794,6 +2796,7 @@ class NetworkMiniDLNA(NSCommon, Screen):
 		self.Console = Console()
 		self.ConsoleB = Console(binary=True)
 		self.service_name = "minidlna"
+		self.my_minidlna_run = False  # until updateService has read the state
 		self.onLayoutFinish.append(self.InstallCheck)
 		self.reboot_at_end = False
 
