@@ -600,14 +600,12 @@ class OpenBhImageManager(Screen):
 				MAINDEST = "%s/%s" % (self.TEMPDESTROOT, SystemInfo["imagedir"])
 				if pathExists("%s/SDAbackup" % MAINDEST) and self.multibootslot != 1:
 					print("[ImageManager] SF8008 mmc restore to SDcard failed")
-					self.closeRestoreInfobox()
-					self.session.openWithCallback(self.closeAfterError, MessageBox, _("Multiboot only able to restore this backup to mmc slot1"), MessageBox.TYPE_INFO, timeout=20)
+					self.closeRestoreInfobox(lambda: self.session.openWithCallback(self.closeAfterError, MessageBox, _("Multiboot only able to restore this backup to mmc slot1"), MessageBox.TYPE_INFO, timeout=20))
 				else:
 					self.keyRestore6(0)
 		else:
 			print("[ImageManager] unzip failed:\n", result)
-			self.closeRestoreInfobox()  # first, so that Image Manager is closed from the top of the dialog stack
-			self.session.openWithCallback(self.closeAfterError, MessageBox, _("Unzip error (also sent to any debug log):\n%s") % result, MessageBox.TYPE_INFO, timeout=20)
+			self.closeRestoreInfobox(lambda: self.session.openWithCallback(self.closeAfterError, MessageBox, _("Unzip error (also sent to any debug log):\n%s") % result, MessageBox.TYPE_INFO, timeout=20))  # Image Manager must be on top again before it can close
 
 	def closeAfterError(self, *args):
 		self.close()
@@ -662,7 +660,8 @@ class OpenBhImageManager(Screen):
 		if fbInstance:
 			fbInstance.unlock()
 		print("[ImageManager] ofgwrite retval :", retval)
-		self.closeRestoreInfobox()
+		self.closeRestoreInfobox(lambda: self.ofgwriteResult2(result, retval))
+
 	def ofgwriteResult2(self, result, retval):
 		if retval == 0:
 			if SystemInfo["HasHiSi"] and SystemInfo["HasRootSubdir"] is False and self.HasSDmmc is False:  # sf8008 receiver 1 eMMC parition, No SD card
