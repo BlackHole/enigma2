@@ -1021,6 +1021,7 @@ class BackupFiles(Screen):
 		self.pluginreader = UserInstalledPackages()
 		self.ConsoleB = Console(binary=True)
 		self.backuptype = backuptype
+		self.backupSucceeded = False  # set only when the archive was written and read back
 		self.BackupDevice = config.backupmanager.backuplocation.value
 		print("[BackupManager] Device: " + self.BackupDevice)
 		self.BackupDirectory = path.join(self.BackupDevice, "backup", "")
@@ -1219,6 +1220,7 @@ class BackupFiles(Screen):
 			chmod(self.Backupfile, 0o644)
 			print("[BackupManager] Complete.")
 			remove("/tmp/ExtraInstalledPlugins")
+			self.backupSucceeded = True
 			self.Stage4Completed = True
 		else:  # truncated or damaged, e.g. the device is full
 			try:
