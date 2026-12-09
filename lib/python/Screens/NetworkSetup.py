@@ -13,7 +13,6 @@ from Components.Console import Console
 from Components.ServiceAutostart import serviceIsEnabled, setServiceAutostart
 from Components.FileList import MultiFileSelectList
 from Components.Label import Label, MultiColorLabel
-from Components.ScrollLabel import ScrollLabel
 from Components.MenuList import MenuList
 from Components.Network import iNetwork
 from Components.OnlineUpdateCheck import feedsstatuscheck
@@ -145,7 +144,7 @@ class NSCommon:
 		if "Collected errors" in str:
 			self.session.openWithCallback(self.close, MessageBox, _("A background update check is in progress, please wait a few minutes and then try again."), type=MessageBox.TYPE_INFO, timeout=10, close_on_any_key=True)
 		elif not str:
-			if (SystemInfo["imagetype"] != "release" and feedsstatuscheck.getFeedsBool() not in ("unknown", "alien")) or (SystemInfo["imagetype"] == "release" and feedsstatuscheck.getFeedsBool() not in ("stable", "unstable", "alien")):
+			if (SystemInfo["imagetype"] != "release" and feedsstatuscheck.getFeedsBool() not in ("unknown", "alien", "developer")) or (SystemInfo["imagetype"] == "release" and feedsstatuscheck.getFeedsBool() not in ("stable", "unstable", "alien", "developer")):
 				self.session.openWithCallback(self.InstallPackageFailed, MessageBox, feedsstatuscheck.getFeedsErrorMessage(), type=MessageBox.TYPE_INFO, timeout=10, close_on_any_key=True)
 			else:
 				mtext = _("Are you ready to install %s ?") % self.getTitle()
@@ -188,8 +187,6 @@ class NetworkAdapterSelection(Screen, HelpableScreen):
 		HelpableScreen.__init__(self)
 		self.setTitle(_("Device"))
 		# print("[NetworkSetup][NetworkAdapterSelection]")
-		self.wlan_errortext = _("No working wireless network adapter found.\nPlease verify that you have attached a compatible WLAN device and your network is configured correctly.")
-		self.lan_errortext = _("No working local network adapter found.\nPlease verify that you have attached a network cable and your network is configured correctly.")
 		self.oktext = _("Press OK on your remote control to continue.")
 		self.edittext = _("Press OK to edit the settings.")
 		self.defaulttext = _("Press yellow to set this interface as the default interface.")
@@ -390,17 +387,14 @@ class NameserverSetup(ConfigListScreen, HelpableScreen, Screen):
 		HelpableScreen.__init__(self)
 		self.setTitle(_("Nameserver Settings"))
 		self.skinName = ["NameserverSetup", "Setup"]
-		self.backupNameserverList = iNetwork.getNameserverList()[:]
-		# print("[NetworkSetup][NameserverSetup] backup-list:%s" % self.backupNameserverList)
 		yellow_button = {"text": _("Add"), "function": self.add, "helptext": _("Add a nameserver entry")}
 		blue_button = {"text": _("Remove"), "function": self.remove, "helptext": _("Remove a nameserver entry")}
 		ConfigListScreen.__init__(self, [], session=session, on_change=self.changedEntry, fullUI=True, yellow_button=yellow_button, blue_button=blue_button)
 		self.createConfig()
 		self.createSetup()
 
-	def createConfig(self):
-		self.nameservers = iNetwork.getNameserverList()
-		self.nameserverEntries = [NoSave(ConfigIP(default=nameserver)) for nameserver in self.nameservers]
+	def createConfig(self):  # the nameservers are only changed in iNetwork when saved
+		self.nameserverEntries = [NoSave(ConfigIP(default=nameserver)) for nameserver in iNetwork.getNameserverList()]
 
 	def createSetup(self):
 		self["config"].list = [getConfigListEntry(_("Nameserver %d") % (i + 1), x) for i, x in enumerate(self.nameserverEntries)]  # noqa: E226
@@ -416,41 +410,35 @@ class NameserverSetup(ConfigListScreen, HelpableScreen, Screen):
 		self.keySave()
 
 	def keyCancel(self):
-		iNetwork.clearNameservers()
-		print("[NameserverSetup] backup-list:%s" % self.backupNameserverList)
-		for nameserver in self.backupNameserverList:
-			iNetwork.addNameserver(nameserver)
 		self.close()
 
 	def add(self):
-		iNetwork.addNameserver([0, 0, 0, 0])
-		self.createConfig()
+		self.nameserverEntries.append(NoSave(ConfigIP(default=[0, 0, 0, 0])))
 		self.createSetup()
 
 	def remove(self):
-		print("[NameserverSetup] currentIndex:%s" % self["config"].getCurrentIndex())
 		index = self["config"].getCurrentIndex()
-		if index < len(self.nameservers):
-			iNetwork.removeNameserver(self.nameservers[index])
-			self.createConfig()
+		if index < len(self.nameserverEntries):
+			del self.nameserverEntries[index]
 			self.createSetup()
 
 
 class NetworkMacSetup(ConfigListScreen, HelpableScreen, Screen):
-	def __init__(self, session):
+	def __init__(self, session, iface=None):
 		Screen.__init__(self, session)
 		HelpableScreen.__init__(self)
 		# print("[NetworkSetup][NetworkMacSetup]")
 		self.skinName = ["NetworkMacSetup", "Setup"]
 		self.setTitle(_("MAC Address Settings"))
-		ifacex = "wlan0"
-		ifacey = "wlan3"
-		if iNetwork.getAdapterAttribute(ifacex, "up"):
-			self.mode = ifacex
-			self.curMac = self.getmac(ifacex)
-		elif iNetwork.getAdapterAttribute(ifacey, "up"):
-			self.mode = ifacey
-			self.curMac = self.getmac(ifacey)
+		if iface:  # the MAC can only be set for eth0 (hwmac) and wlan0/wlan3 (resetWiFiMac)
+			self.mode = iface
+			self.curMac = self.getmac(iface) if iface in ("eth0", "wlan0", "wlan3") else None
+		elif iNetwork.getAdapterAttribute("wlan0", "up"):
+			self.mode = "wlan0"
+			self.curMac = self.getmac("wlan0")
+		elif iNetwork.getAdapterAttribute("wlan3", "up"):
+			self.mode = "wlan3"
+			self.curMac = self.getmac("wlan3")
 		else:
 			self.mode = "eth0"
 			self.curMac = self.getmac("eth0")
@@ -548,20 +536,14 @@ class AdapterSetup(ConfigListScreen, HelpableScreen, Screen):
 	def layoutFinished(self):
 		self["DNS1"].setText(self.primaryDNS.getText())
 		self["DNS2"].setText(self.secondaryDNS.getText())
-		if self.ipConfigEntry.getText() is not None:
-			if self.ipConfigEntry.getText() == "0.0.0.0":
-				self["IP"].setText(_("N/A"))
-			else:
-				self["IP"].setText(self.ipConfigEntry.getText())
-		else:
+		if self.ipConfigEntry.getText() == "0.0.0.0":
 			self["IP"].setText(_("N/A"))
-		if self.netmaskConfigEntry.getText() is not None:
-			if self.netmaskConfigEntry.getText() == "0.0.0.0":
-				self["Mask"].setText(_("N/A"))
-			else:
-				self["Mask"].setText(self.netmaskConfigEntry.getText())
 		else:
-			self["IP"].setText(_("N/A"))
+			self["IP"].setText(self.ipConfigEntry.getText())
+		if self.netmaskConfigEntry.getText() == "0.0.0.0":
+			self["Mask"].setText(_("N/A"))
+		else:
+			self["Mask"].setText(self.netmaskConfigEntry.getText())
 		if iNetwork.getAdapterAttribute(self.iface, "gateway"):
 			if self.gatewayConfigEntry.getText() == "0.0.0.0":
 				self["Gatewaytext"].setText(_("Gateway"))
@@ -617,7 +599,7 @@ class AdapterSetup(ConfigListScreen, HelpableScreen, Screen):
 
 		self.activateInterfaceEntry = NoSave(ConfigYesNo(default=iNetwork.getAdapterAttribute(self.iface, "up") or False))
 		self.dhcpConfigEntry = NoSave(ConfigYesNo(default=iNetwork.getAdapterAttribute(self.iface, "dhcp") or False))
-		self.ipConfigEntry = NoSave(ConfigIP(default=iNetwork.getAdapterAttribute(self.iface, "ip")) or [0, 0, 0, 0])
+		self.ipConfigEntry = NoSave(ConfigIP(default=iNetwork.getAdapterAttribute(self.iface, "ip") or [0, 0, 0, 0]))
 		self.netmaskConfigEntry = NoSave(ConfigIP(default=iNetwork.getAdapterAttribute(self.iface, "netmask") or [255, 0, 0, 0]))
 		if iNetwork.getAdapterAttribute(self.iface, "gateway"):
 			self.dhcpdefault = True
@@ -707,17 +689,17 @@ class AdapterSetup(ConfigListScreen, HelpableScreen, Screen):
 			num_configured_if = len(iNetwork.getConfiguredAdapters())
 			if num_configured_if >= 1:
 				if self.iface in iNetwork.getConfiguredAdapters():
-					self.applyConfig(True)
+					self.applyConfig()
 				else:
 					self.session.openWithCallback(self.secondIfaceFoundCB, MessageBox, _("A second configured interface has been found.\n\nDo you want to disable the second network interface?"), default=True)
 			else:
-				self.applyConfig(True)
+				self.applyConfig()
 		else:
 			self.keyCancel()
 
 	def secondIfaceFoundCB(self, data):
 		if data is False:
-			self.applyConfig(True)
+			self.applyConfig()
 		else:
 			configuredInterfaces = iNetwork.getConfiguredAdapters()
 			for interface in configuredInterfaces:
@@ -728,35 +710,32 @@ class AdapterSetup(ConfigListScreen, HelpableScreen, Screen):
 
 	def deactivateSecondInterfaceCB(self, data):
 		if data is True:
-			self.applyConfig(True)
+			self.applyConfig()
 
-	def applyConfig(self, ret=False):
-		if ret is True:
-			self.applyConfigRef = None
-			iNetwork.setAdapterAttribute(self.iface, "up", self.activateInterfaceEntry.value)
-			iNetwork.setAdapterAttribute(self.iface, "dhcp", self.dhcpConfigEntry.value)
-			iNetwork.setAdapterAttribute(self.iface, "ip", self.ipConfigEntry.value)
-			iNetwork.setAdapterAttribute(self.iface, "netmask", self.netmaskConfigEntry.value)
-			if self.hasGatewayConfigEntry.value:
-				iNetwork.setAdapterAttribute(self.iface, "gateway", self.gatewayConfigEntry.value)
-			else:
-				iNetwork.removeAdapterAttribute(self.iface, "gateway")
-			if self.extended is not None and self.configStrings is not None:
-				iNetwork.setAdapterAttribute(self.iface, "configStrings", self.configStrings(self.iface))
-				self.ws.writeConfig(self.iface)
-			if self.activateInterfaceEntry.value is False:
-				iNetwork.deactivateInterface(self.iface, self.deactivateInterfaceCB)
-				iNetwork.writeNetworkConfig()
-				self.applyConfigRef = self.session.openWithCallback(self.applyConfigfinishedCB, MessageBox, _("Please wait while your network configuration is deactivated..."), type=MessageBox.TYPE_INFO, enable_input=False)
-			else:
-				if self.oldInterfaceState is False:
-					iNetwork.activateInterface(self.iface, self.deactivateInterfaceCB)
-				else:
-					iNetwork.deactivateInterface(self.iface, self.activateInterfaceCB)
-				iNetwork.writeNetworkConfig()
-				self.applyConfigRef = self.session.openWithCallback(self.applyConfigfinishedCB, MessageBox, _("Please wait while your network configuration is activated..."), type=MessageBox.TYPE_INFO, enable_input=False)
+	def applyConfig(self):
+		self.applyConfigRef = None
+		iNetwork.setAdapterAttribute(self.iface, "up", self.activateInterfaceEntry.value)
+		iNetwork.setAdapterAttribute(self.iface, "dhcp", self.dhcpConfigEntry.value)
+		iNetwork.setAdapterAttribute(self.iface, "ip", self.ipConfigEntry.value)
+		iNetwork.setAdapterAttribute(self.iface, "netmask", self.netmaskConfigEntry.value)
+		if self.hasGatewayConfigEntry.value:
+			iNetwork.setAdapterAttribute(self.iface, "gateway", self.gatewayConfigEntry.value)
 		else:
-			self.keyCancel()
+			iNetwork.removeAdapterAttribute(self.iface, "gateway")
+		if self.extended is not None and self.configStrings is not None:
+			iNetwork.setAdapterAttribute(self.iface, "configStrings", self.configStrings(self.iface))
+			self.ws.writeConfig(self.iface)
+		if self.activateInterfaceEntry.value is False:
+			iNetwork.deactivateInterface(self.iface, self.deactivateInterfaceCB)
+			iNetwork.writeNetworkConfig()
+			self.applyConfigRef = self.session.openWithCallback(self.applyConfigfinishedCB, MessageBox, _("Please wait while your network configuration is deactivated..."), type=MessageBox.TYPE_INFO, enable_input=False)
+		else:
+			if self.oldInterfaceState is False:
+				iNetwork.activateInterface(self.iface, self.deactivateInterfaceCB)
+			else:
+				iNetwork.deactivateInterface(self.iface, self.activateInterfaceCB)
+			iNetwork.writeNetworkConfig()
+			self.applyConfigRef = self.session.openWithCallback(self.applyConfigfinishedCB, MessageBox, _("Please wait while your network configuration is activated..."), type=MessageBox.TYPE_INFO, enable_input=False)
 
 	def deactivateInterfaceCB(self, data):
 		if data is True:
@@ -855,7 +834,6 @@ class AdapterSetupConfiguration(Screen, HelpableScreen):
 		self["devicepic"] = MultiPixmap()
 
 		self.oktext = _("Press OK on your remote control to continue.")
-		self.reboottext = _("Your STB will restart after pressing OK on your remote control.")
 		self.errortext = _("No working wireless network interface found.\n Please verify that you have attached a compatible WLAN device or enable your local network interface.")
 		self.missingwlanplugintxt = _("The wireless LAN plugin is not installed!\nPlease install it.")
 
@@ -912,7 +890,6 @@ class AdapterSetupConfiguration(Screen, HelpableScreen):
 		self.close(True)
 
 	def ok(self):
-		self.title = _("Network Setup") + " - " + _("Processing, please wait")
 		self.cleanup()
 		if self["menulist"].getCurrent()[1] == "edit":
 			if iNetwork.isWirelessInterface(self.iface):
@@ -927,7 +904,7 @@ class AdapterSetupConfiguration(Screen, HelpableScreen):
 		if self["menulist"].getCurrent()[1] == "dns":
 			self.session.open(NameserverSetup)
 		if self["menulist"].getCurrent()[1] == "mac":
-			self.session.open(NetworkMacSetup)
+			self.session.open(NetworkMacSetup, self.iface)
 		if self["menulist"].getCurrent()[1] == "scanwlan":
 			if wirelessLan and self.queryWirelessDevice(self.iface):
 				self.session.openWithCallback(self.WlanScanClosed, WlanScan, self.iface)
@@ -945,7 +922,6 @@ class AdapterSetupConfiguration(Screen, HelpableScreen):
 		if self["menulist"].getCurrent()[1][0] == "extendedSetup":
 			self.extended = self["menulist"].getCurrent()[1][2]
 			self.extended(self.session, self.iface)
-		self.title = _("Network Setup")
 
 	def up(self):
 		self["menulist"].up()
@@ -1010,9 +986,6 @@ class AdapterSetupConfiguration(Screen, HelpableScreen):
 			iNetwork.getLinkState(self.iface, self.dataAvail)
 			self["devicepic"].setPixmapNum(0)
 		self["devicepic"].show()
-
-	def doNothing(self):
-		pass
 
 	def genMainMenu(self):
 		menu = [(_("Adapter settings"), "edit"), (_("Nameserver settings"), "dns"), (_("Network test"), "test"), (_("Restart network"), "lanrestart")]
@@ -1190,8 +1163,10 @@ class NetworkAdapterTest(Screen, HelpableScreen):
 		self["updown_actions"].setEnabled(False)
 		self["infoshortcuts"].setEnabled(False)
 		self.onClose.append(self.delTimer)
+		self.onClose.append(self.endTestRun)
 		self.onLayoutFinish.append(self.layoutFinished)
 		self.steptimer = False
+		self.testRun = 0  # counts the test runs, so that the result of a stopped run is ignored
 		self.nextstep = 0
 		self.activebutton = 0
 		self.nextStepTimer = eTimer()
@@ -1213,6 +1188,9 @@ class NetworkAdapterTest(Screen, HelpableScreen):
 	def delTimer(self):
 		del self.steptimer
 		del self.nextStepTimer
+
+	def endTestRun(self):
+		self.testRun += 1
 
 	def nextStepTimerFire(self):
 		self.nextStepTimer.stop()
@@ -1333,14 +1311,16 @@ class NetworkAdapterTest(Screen, HelpableScreen):
 	def doStep5(self):
 		self["IPtext"].setForegroundColorNum(1)
 		self["IP"].setText(_("Please wait..."))
-		iNetwork.checkNetworkState(self.NetworkStatedataAvail)
+		testRun = self.testRun
+		iNetwork.checkNetworkState(lambda data: testRun == self.testRun and self.NetworkStatedataAvail(data))
 
 	def doStep6(self):
 		self.steptimer = False
 		self.nextStepTimer.stop()
 		self["DNStext"].setForegroundColorNum(1)
 		self["DNS"].setText(_("Please wait..."))
-		iNetwork.checkDNSLookup(self.DNSLookupdataAvail)
+		testRun = self.testRun
+		iNetwork.checkDNSLookup(lambda data: testRun == self.testRun and self.DNSLookupdataAvail(data))
 
 	def KeyGreen(self):
 		self["shortcutsgreen"].setEnabled(False)
@@ -1374,6 +1354,9 @@ class NetworkAdapterTest(Screen, HelpableScreen):
 		self.nextStepTimer.start(1000)
 
 	def KeyOK(self):
+		if self.activebutton == 6:  # Edit Settings
+			self.session.open(AdapterSetup, self.iface)
+			return
 		self["infoshortcuts"].setEnabled(True)
 		self["shortcuts"].setEnabled(False)
 		if self.activebutton == 1:  # Adapter Check
@@ -1401,10 +1384,9 @@ class NetworkAdapterTest(Screen, HelpableScreen):
 			self["InfoTextBorder"].show()
 			self["InfoText"].show()
 			self["key_red"].setText(_("Back"))
-		if self.activebutton == 6:  # Edit Settings
-			self.session.open(AdapterSetup, self.iface)
 
 	def KeyYellow(self):
+		self.endTestRun()
 		self.nextstep = 0
 		self["shortcutsgreen_restart"].setEnabled(True)
 		self["shortcutsgreen"].setEnabled(False)
@@ -1753,32 +1735,9 @@ class NetworkOpenvpn(NetworkService):
 		NetworkService.__init__(self, session, _("OpenVPN"), _("OpenVpn Setup"), "openvpn", "openvpn", package="openvpn", logScreen=NetworkVpnLog)
 
 
-class NetworkVpnLog(Screen):
+class NetworkVpnLog(LogBase):
 	def __init__(self, session):
-		Screen.__init__(self, session)
-		self.skinName = ["DeliteVpnLog"]
-		self.setTitle(_("OpenVPN Log"))
-		self["infotext"] = ScrollLabel("")
-		self["actions"] = ActionMap(["OkCancelActions", "WizardActions", "DirectionActions"], {
-			"ok": self.close,
-			"cancel": self.close,
-			"back": self.close,
-			"up": self["infotext"].pageUp,
-			"down": self["infotext"].pageDown,
-		})
-		self.onLayoutFinish.append(self.loadLog)
-
-	def loadLog(self):
-		try:
-			from collections import deque
-			with open("/etc/openvpn/openvpn.log", "r", encoding="utf-8", errors="replace") as logfile:
-				content = "".join(deque(logfile, maxlen=100))
-			if not content:
-				content = _("OpenVPN log file is empty.")
-		except Exception as error:
-			content = _("Unable to read OpenVPN log: %s") % error
-		self["infotext"].setText(content)
-		self["infotext"].lastPage()
+		LogBase.__init__(self, session, "/etc/openvpn/tmp.log")
 
 
 class NetworkSamba(NetworkService):
@@ -2421,7 +2380,6 @@ class NetworkMiniDLNASetup(ConfigListScreen, HelpableScreen, Screen):
 		self.minidlna_iface = NoSave(ConfigText(fixed_size=False))
 		self.minidlna_port = NoSave(ConfigNumber())
 		self.minidlna_serialno = NoSave(ConfigNumber())
-		self.minidlna_web = NoSave(ConfigYesNo(default=True))
 		self.minidlna_inotify = NoSave(ConfigYesNo(default=True))
 		self.minidlna_tivo = NoSave(ConfigYesNo(default=True))
 		self.minidlna_strictdlna = NoSave(ConfigYesNo(default=True))
@@ -2580,9 +2538,9 @@ class NetworkPassword(Setup):
 		self["config"].invalidateCurrent()
 
 	def createSetup(self):
-		instructions = _("Setting a network password is mandatory in OpenBh %s if you wish to use network services. \nTo set a password using the virtual keyboard press the 'text' button on your remote control.") % SystemInfo["imageversion"]
-		self.list.append(getConfigListEntry(_('New password'), self.password, instructions))
-		self['config'].list = self.list
+		instructions = _("Setting a network password is mandatory in OpenViX %s if you wish to use network services. \nTo set a password using the virtual keyboard press the 'text' button on your remote control.") % SystemInfo["imageversion"]
+		self.list.append(getConfigListEntry(_("New password"), self.password, instructions))
+		self["config"].list = self.list
 
 	def keySave(self):
 		password = self.password.value

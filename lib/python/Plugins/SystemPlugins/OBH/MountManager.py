@@ -1,5 +1,6 @@
 import errno
-from os import mkdir, path, rename, system
+import subprocess
+from os import mkdir, path, rename, statvfs, system
 import re
 
 from enigma import getDeviceDB, eTimer
@@ -40,7 +41,17 @@ def readFile(filename):
 	return data
 
 
-def getProcPartitions(partitionList):
+def getDiskName(partition):  # sda1 -> sda, mmcblk0p3 -> mmcblk0
+	if partition.startswith("mmcblk"):
+		return re.sub(r"p\d+$", "", partition)
+	return re.sub(r"\d+$", "", partition)
+
+
+def unescapeMount(mountpoint):  # /proc/mounts escapes spaces etc. as \040
+	return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), mountpoint)
+
+
+def getProcPartitions(partitionList, panel):
 	partitions = []
 	with open("/proc/partitions", "r") as fd:
 		for line in fd.readlines():
@@ -58,12 +69,12 @@ def getProcPartitions(partitionList):
 				continue
 			else:
 				if devMajor == 179:
-					if not SystemInfo["HasSDnomount"]:  # Only interested in h9/h9combo(+dups) mmc partitions.  h9combo(+dups) uses mmcblk1p[0-3].
+					if not SystemInfo["HasSDnomount"]:  # Only interested in h9/i55/h9combo(+dups) mmc partitions.  h9combo(+dups) uses mmcblk1p[0-3].
 						continue
 					if SystemInfo["HasH9SD"]:
-						if not re.search("mmcblk0p1", device):  # h9 only mmcblk0p1 mmc partition
+						if not re.search("mmcblk0p1", device):  # h9/i55 only mmcblk0p1 mmc partition
 							continue
-						if SystemInfo["HasMMC"]:  # With h9 reject mmcblk0p1 mmc partition if root device.
+						if SystemInfo["HasMMC"]:  # With h9/i55 reject mmcblk0p1 mmc partition if root device.
 							continue
 					if SystemInfo["HasSDnomount"][0] and not re.search("mmcblk1p[0-3]", device):  # h9combo(+dups) uses mmcblk1p[0-3] include
 						continue
@@ -74,41 +85,32 @@ def getProcPartitions(partitionList):
 						continue
 			if device in partitions:  # If device is already in partition list ignore it.
 				continue
-			if UBIMB and SystemInfo["canMultiBoot"] and SystemInfo["BootDevice"][0:3] == device[0:3]:  # don,t show boot device
+			if UBIMB and SystemInfo["canMultiBoot"] and getDiskName(SystemInfo["BootDevice"]) == getDiskName(device):  # don't show the boot device
 				partitions.append(device)
 				continue
-			buildPartitionInfo(device, partitionList)
+			buildPartitionInfo(device, partitionList, panel)
 			partitions.append(device)
 
 
-def buildPartitionInfo(partition, partitionList):
-	if re.search("mmcblk[0-1]p[0-3]", partition):
-		device = re.sub("p[0-9]", "", partition)
-	else:
-		device = re.sub("[0-9]", "", partition)
+def buildPartitionInfo(partition, partitionList, panel):
+	device = getDiskName(partition)
 	physicalDevice = path.realpath(path.join("/sys/block", device, "device"))
 
 	# print("[MountManager] MachineBuild: %s" % getMachineBuild())
 	# print("[MountManager] partition: %s" % partition)
 	# print("[MountManager] device: %s" % device)
 	# print("[MountManager] physicalDevice: %s" % physicalDevice)
-	# print("[MountManager] Type: %s" % SystemInfo["MountManager"])
 
-	print(f"[MountManager][port] physicalDevice:{physicalDevice}")
-	print(f"[MountManager][port] list(getDeviceDB().items() {list(getDeviceDB().items())}")
 	portDescription = ""
 	for physdevprefix, pdescription in list(getDeviceDB().items()):
-		print(f"[MountManager][port] physdevprefix:{physdevprefix} pdescription:{pdescription}")
 		if physicalDevice.replace("/sys", "").startswith(physdevprefix):
 			portDescription = _(pdescription)
-	print(f"[MountManager] portDescription:{portDescription}")
 
 	description = readFile(path.join(physicalDevice, "model"))
 	if description is None:
 		description = readFile(path.join(physicalDevice, "name"))
 	if description is None:
 		description = _("Device %s") % partition
-	print(f"[MountManager] description:{description}")
 	description = portDescription + " " + str(description).replace("\n", "")
 
 	hotplugBuses = ("usb", "mmc", "ata")
@@ -130,7 +132,6 @@ def buildPartitionInfo(partition, partitionList):
 	else:
 		mypixmap = "/usr/lib/enigma2/python/Plugins/SystemPlugins/OBH/images/dev_%s.png" % pngType
 
-	description = ""
 	mediamount = _("None")
 	_format = _("unavailable")
 	rw = _("None")
@@ -168,10 +169,10 @@ def buildPartitionInfo(partition, partitionList):
 			rw = ""
 		description += "\t" + _("Mount: ") + mediamount + "\n" + _("Device: ") + "/dev/" + partition + "\t" + _("Type: ") + _format + rw
 		png = LoadPixmap(mypixmap)
-		partitionInfo = (name, description, png)
+		partitionInfo = (name, description, png, partition, mediamount)
 	else:
 		Gmedia = [
-			("/media/" + device, "/media/" + device),
+			("/media/" + partition, "/media/" + partition),
 			("/media/hdd", "/media/hdd"),
 			("/media/hdd2", "/media/hdd2"),
 			("/media/hdd3", "/media/hdd3"),
@@ -180,14 +181,14 @@ def buildPartitionInfo(partition, partitionList):
 			("/media/usb3", "/media/usb3"),
 			("/media/sdcard", "/media/sdcard")
 		]
+		if mediamount.startswith("/") and (mediamount, mediamount) not in Gmedia:
+			Gmedia.append((mediamount, mediamount))
+		elif mediamount == _("None"):  # not mounted: shown as None, so it only counts as changed when a mount point is chosen
+			Gmedia.insert(0, (mediamount, mediamount))
 		item = NoSave(ConfigSelection(default="/media/%s" % partition, choices=Gmedia))
-		if _format == "Linux":
-			_format = "ext4"
-		else:
-			_format = "auto"
 		item.value = mediamount.strip()
 		text = name + " " + description + " /dev/" + partition
-		partitionInfo = getConfigListEntry(text, item, partition, _format)
+		partitionInfo = getConfigListEntry(text, item, partition, mediamount)
 	partitionList.append(partitionInfo)
 
 
@@ -226,10 +227,9 @@ class OpenBhDevicesPanel(Screen):
 		self.setTitle(_("Mount manager"))
 		self["key_red"] = Label("")
 		self["key_green"] = Label(_("Setup mounts"))
-		self["key_yellow"] = Label(_("Un-mount"))
-		self["key_blue"] = Label(_("Mount"))
+		self["key_yellow"] = Label("")
+		self["key_blue"] = Label("")
 		self["lab1"] = Label(_("Please wait while scanning for devices..."))
-		self.onChangedEntry = []
 		self.partitionList = []
 		self["list"] = List(self.partitionList)
 		self["list"].onSelectionChanged.append(self.selectionChanged)
@@ -247,27 +247,14 @@ class OpenBhDevicesPanel(Screen):
 		self.setTimer()
 
 	def selectionChanged(self):
-		# print("[MountManager][selectionChanged] self.partitionList=%s" % self.partitionList)
-		if len(self.partitionList) == 0:
+		sel = self["list"].getCurrent()  # partitionInfo = (name, description, png, partition, mediamount)
+		if not sel:
+			for key in ("key_red", "key_yellow", "key_blue"):
+				self[key].setText("")
 			return
-		sel = self["list"].getCurrent()  # partitionInfo = (name, description, png)
-		# print("[MountManager][selectionChanged] sel1=%s sel2=%s" % (sel[0], sel[1]))
-		line = sel[1]
-		# print("[MountManager1][selectionChanged] line=%s" % line)
-		if line.find("Mount") >= 0:
-			if line.find("/media/hdd") < 0:
-				self["key_red"].setText(_("Use as HDD"))
-		else:
-			self["key_red"].setText("")
-		name = description = ""
-		if sel:
-			try:
-				name = str(sel[0])
-				description = str(sel[1].replace("\t", "  "))
-			except Exception:
-				pass
-		for cb in self.onChangedEntry:
-			cb(name, description)
+		self["key_red"].setText(_("Use as HDD") if sel[4] not in ("/media/hdd", "/") else "")
+		self["key_yellow"].setText(_("Un-mount") if sel[4].startswith("/") and sel[4] != "/" else "")
+		self["key_blue"].setText("" if sel[4].startswith("/") else _("Mount"))
 
 	def setTimer(self, result=None, retval=None, extra_args=None):
 		self["lab1"].show()
@@ -276,10 +263,10 @@ class OpenBhDevicesPanel(Screen):
 	def findPartitions(self):
 		self.activityTimer.stop()
 		self.partitionList = []
-		SystemInfo["MountManager"] = True
-		getProcPartitions(self.partitionList)
+		getProcPartitions(self.partitionList, True)
 		self["list"].list = self.partitionList
 		self["lab1"].hide()
+		self.selectionChanged()  # the selection may not move when the list is replaced
 
 	def setupMounts(self):
 		self.session.openWithCallback(self.setTimer, DeviceMountSetup)  # print("[MountManager][setupMounts")
@@ -287,48 +274,33 @@ class OpenBhDevicesPanel(Screen):
 	def unmount(self):
 		sel = self["list"].getCurrent()
 		# print("[MountManager][unmount] sel1=%s sel2=%s" % (sel[0], sel[1]))
-		if sel:
-			des = sel[1]
-			des = des.replace("\n", "\t")
-			parts = des.strip().split("\t")
-			mountp = parts[1].replace(_("Mount: "), "")
-			device = parts[2].replace(_("Device: "), "")
-			# print("[MountManager][unmount] mountp=%s device=%s" % (mountp, device))
-			exitStatus = system("umount %s" % mountp)
+		if sel and sel[4].startswith("/") and sel[4] != "/":
+			mountp = sel[4]
+			device = "/dev/" + sel[3]
+			exitStatus = subprocess.run(["umount", unescapeMount(mountp)]).returncode
 			if exitStatus == 0:
-				self.session.open(MessageBox, _("Partition: %s  Mount: %s unmounted successfully; if all partitions now unmounted you can remove device.") % (device, mountp), MessageBox.TYPE_INFO)
+				self.session.open(MessageBox, _("Partition: %s  Mount: %s unmounted successfully; if all partitions now unmounted you can remove device.") % (device, unescapeMount(mountp)), MessageBox.TYPE_INFO)
 				self.setTimer()
 			else:
-				self.session.open(MessageBox, _("Cannot unmount partition '%s'.  Make sure this partition is not in use.  (SWAP, record/timeshift, etc.)") % mountp, MessageBox.TYPE_INFO)
-				return -1
+				self.session.open(MessageBox, _("Cannot unmount partition '%s'.  Make sure this partition is not in use.  (SWAP, record/timeshift, etc.)") % unescapeMount(mountp), MessageBox.TYPE_INFO)
 
 	def mount(self):
 		sel = self["list"].getCurrent()
 		# print("[MountManager][mount] sel1=%s sel2=%s" % (sel[0], sel[1]))
-		if sel:
-			des = sel[1]
-			des = des.replace("\n", "\t")
-			parts = des.strip().split("\t")
-			# mountp = parts[1].replace(_("Mount: "), "")
-			device = parts[2].replace(_("Device: "), "")
-			# print("[MountManager][mount] mountp=%s device=%s" % (mountp, device))
+		if sel and not sel[4].startswith("/"):
+			device = "/dev/" + sel[3]
 			exitStatus = system("mount %s" % device)
 			if exitStatus != 0:
-				self.session.open(MessageBox, _("Mount failed for '%s', error code = '%s'.") % (sel, exitStatus), MessageBox.TYPE_INFO, timeout=10)
+				self.session.open(MessageBox, _("Mount failed for '%s', error code = '%s'.") % (device, exitStatus >> 8), MessageBox.TYPE_INFO, timeout=10)
 			self.setTimer()
 
 	def saveMounts(self):
 		sel = self["list"].getCurrent()
 		# print("[MountManager][saveMounts] selection=%s" % sel)
-		if sel:
-			parts = sel[1].split()
-			self.device = parts[5]
-			self.mountp = parts[3]
-			# print("[MountManager1]saveMounts: device = %s, mountp = %s" %(self.device, self.mountp))
-			self.Console.ePopen("umount " + self.device)
-			if self.mountp.find("/media/hdd") < 0:
-				self.Console.ePopen("umount /media/hdd")
-				self.Console.ePopen("/sbin/blkid | grep " + self.device, self.addFstab, [self.device, self.mountp])
+		if sel and sel[4] != "/":
+			device = "/dev/" + sel[3]
+			if sel[4] != "/media/hdd":
+				self.Console.ePopen("/sbin/blkid | grep '^%s:'" % device, self.addFstab, [device])
 			else:
 				self.session.open(MessageBox, _("This device is already mounted as HDD."), MessageBox.TYPE_INFO, timeout=10, close_on_any_key=True)
 
@@ -336,21 +308,27 @@ class OpenBhDevicesPanel(Screen):
 		# print("[MountManager] RESULT:", result)
 		if result:
 			self.device = extra_args[0]
-			self.mountp = extra_args[1]
-			self.device_uuid = "UUID=" + result.split("UUID=")[1].split(" ")[0].replace('"', '')
+			uuid = re.search(r'\bUUID="([^"]+)"', result)
+			if not uuid:
+				self.session.open(MessageBox, _("Cannot read the UUID of '%s'.") % self.device, MessageBox.TYPE_ERROR, timeout=10)
+				return
+			if re.search(r'\bTYPE="swap"', result):
+				self.session.open(MessageBox, _("'%s' is a swap partition and cannot be used as HDD.") % self.device, MessageBox.TYPE_ERROR, timeout=10)
+				return
+			self.device_uuid = "UUID=" + uuid.group(1)
 			# print("[MountManager1][addFstab1]: device = %s, mountp=%s, UUID=%s" %(self.device, self.mountp, self.device_uuid))
-			if not path.exists(self.mountp):
-				mkdir(self.mountp, 0o755)
-			open("/etc/fstab.tmp", "w").writelines([x for x in open("/etc/fstab").readlines() if "/media/hdd" not in x])
+			if not path.exists("/media/hdd"):
+				mkdir("/media/hdd", 0o755)
+			open("/etc/fstab.tmp", "w").writelines([x for x in open("/etc/fstab").readlines() if x.split()[1:2] != ["/media/hdd"]])
 			rename("/etc/fstab.tmp", "/etc/fstab")
-			open("/etc/fstab.tmp", "w").writelines([x for x in open("/etc/fstab").readlines() if self.device not in x])
+			open("/etc/fstab.tmp", "w").writelines([x for x in open("/etc/fstab").readlines() if x.split()[:1] != [self.device]])
 			rename("/etc/fstab.tmp", "/etc/fstab")
-			open("/etc/fstab.tmp", "w").writelines([x for x in open("/etc/fstab").readlines() if self.device_uuid not in x])
+			open("/etc/fstab.tmp", "w").writelines([x for x in open("/etc/fstab").readlines() if x.split()[:1] != [self.device_uuid]])
 			rename("/etc/fstab.tmp", "/etc/fstab")
 			with open("/etc/fstab", "a") as fd:
 				line = self.device_uuid + "\t/media/hdd\tauto\tdefaults\t0 0\n"
 				fd.write(line)
-			self.Console.ePopen("mount -a", self.setTimer)
+			self.Console.ePopen("umount %s; umount /media/hdd; mount -a" % self.device, self.setTimer)
 
 
 class DeviceMountSetup(ConfigListScreen, Screen):
@@ -391,25 +369,32 @@ class DeviceMountSetup(ConfigListScreen, Screen):
 	def findconfPartitions(self):
 		self.activityTimer.stop()
 		self.partitionList = []
-		SystemInfo["MountManager"] = False
-		getProcPartitions(self.partitionList)
+		getProcPartitions(self.partitionList, False)
 		self["config"].list = self.partitionList
 		self["config"].l.setList(self.partitionList)
 		self["lab1"].hide()
 
 	def saveconfMounts(self):
-		for x in self["config"].list:  # partitionInfo = getConfigListEntry(text, item, partition, _format)
-			self.device = x[2]
-			self.mountp = x[1].value
-			self.type = x[3]
-			# print("[MountManager][saveconfMount] mountp=%s device=%s type=%s" % (self.mountp, self.device, self.type))
-			self.Console.ePopen("umount %s" % self.device)
-			self.Console.ePopen("/sbin/blkid | grep " + self.device + " && opkg list-installed ntfs-3g", self.addconfFstab, [self.device, self.mountp])
-		message = _("Updating mount locations...")
-		ybox = self.session.openWithCallback(self.delay, MessageBox, message, type=MessageBox.TYPE_INFO, timeout=5, enable_input=False)
-		ybox.setTitle(_("Please wait."))
+		self.changed = [x for x in self["config"].list if x[1].value != x[3]]  # partitionInfo = getConfigListEntry(text, item, partition, mediamount)
+		if not self.changed:
+			self.close()
+			return
+		self.written = False
+		self.updateBox = self.session.openWithCallback(self.delay, MessageBox, _("Updating mount locations..."), type=MessageBox.TYPE_INFO, enable_input=False)
+		self.updateBox.setTitle(_("Please wait."))
+		self.nextMount()
 
-	def delay(self, val):
+	def nextMount(self):
+		if self.changed:
+			x = self.changed.pop(0)
+			self.Console.ePopen("/sbin/blkid | grep '^/dev/%s:' && opkg list-installed ntfs-3g" % x[2], self.addconfFstab, [x[2], x[1].value])
+		else:
+			self.updateBox.close()
+
+	def delay(self, *args):
+		if not self.written:  # e.g. only swap or unformatted partitions
+			self.close()
+			return
 		message = _("The changes need a system restart to take effect.\nRestart your %s %s now?") % (DISPLAYBRAND, MACHINENAME)
 		ybox = self.session.openWithCallback(self.restartBox, MessageBox, message, MessageBox.TYPE_YESNO)
 		ybox.setTitle(_("Restart %s %s.") % (DISPLAYBRAND, MACHINENAME))
@@ -419,9 +404,9 @@ class DeviceMountSetup(ConfigListScreen, Screen):
 		if result:
 			self.device = extra_args[0]
 			self.mountp = extra_args[1]
-			uuid = re.search('UUID=\"([^\"]+)\"', result)
-			type = re.search('TYPE=\"([^\"]+)\"', result)
-			if uuid and type:
+			uuid = re.search(r'\bUUID="([^"]+)"', result)
+			type = re.search(r'\bTYPE="([^"]+)"', result)
+			if uuid and type and type.group(1) != "swap":
 				self.device_uuid = "UUID=" + uuid.group(1)
 				self.device_type = type.group(1)
 				# print("[MountManager][addFstab2] device_uuid:%s device_type:%s" % (self.device_uuid, self.device_type))
@@ -431,15 +416,17 @@ class DeviceMountSetup(ConfigListScreen, Screen):
 					self.device_type = "ntfs-3g"
 				elif self.device_type.startswith("ntfs") and result.find("ntfs-3g") == -1:
 					self.device_type = "ntfs"
-				if not path.exists(self.mountp):
-					mkdir(self.mountp, 0o755)
-				open("/etc/fstab.tmp", "w").writelines([x for x in open("/etc/fstab").readlines() if self.device not in x])
+				if not path.exists(unescapeMount(self.mountp)):
+					mkdir(unescapeMount(self.mountp), 0o755)
+				open("/etc/fstab.tmp", "w").writelines([x for x in open("/etc/fstab").readlines() if x.split()[:1] != ["/dev/" + self.device]])
 				rename("/etc/fstab.tmp", "/etc/fstab")
-				open("/etc/fstab.tmp", "w").writelines([x for x in open("/etc/fstab").readlines() if self.device_uuid not in x])
+				open("/etc/fstab.tmp", "w").writelines([x for x in open("/etc/fstab").readlines() if x.split()[:1] != [self.device_uuid]])
 				rename("/etc/fstab.tmp", "/etc/fstab")
 				with open("/etc/fstab", "a") as fd:
 					line = self.device_uuid + "\t" + self.mountp + "\t" + self.device_type + "\tdefaults\t0 0\n"
 					fd.write(line)
+				self.written = True
+		self.nextMount()
 
 	def restartBox(self, answer):
 		if answer is True:
