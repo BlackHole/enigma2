@@ -5,7 +5,7 @@ import tempfile
 import struct
 
 from enigma import eTimer, fbClass
-from os import path, stat, system, mkdir, makedirs, listdir, remove, rename, rmdir, sep as ossep, statvfs, chmod, walk
+from os import path, stat, system, mkdir, makedirs, listdir, remove, rename, sep as ossep, statvfs, chmod, walk
 from shutil import copyfile, move, rmtree
 from time import localtime, time, strftime, mktime
 
@@ -28,7 +28,7 @@ from Screens.TaskView import JobView
 from Screens.TextBox import TextBox
 from Tools.Directories import fileExists, pathExists
 import Tools.CopyFiles
-from Tools.Multiboot import GetImagelist
+from Tools.Multiboot import GetImagelist, _mount, _unmountAndRemove
 
 from . import getMountChoices, getMountDefault
 
@@ -44,7 +44,7 @@ def PLiDevice():
 		with open("/proc/stb/info/model", "r") as fd:
 			device_name = fd.readline().strip()
 		return device_name
-	except:
+	except OSError:
 		return "Unknown"
 
 
@@ -89,6 +89,13 @@ FEED_URLS = [
 autoImageManagerTimer = None
 
 
+def findPendingJob(name):
+	for job in Components.Task.job_manager.getPendingJobs():
+		if job.name.startswith(name):
+			return job
+	return None
+
+
 def cleanup():  # do in function to keep the namespace clean
 	restore_path = path.join(config.imagemanager.backuplocation.value, "imagebackups", "imagerestore")
 	if path.exists(restore_path):
@@ -115,15 +122,13 @@ def ImageManagerautostart(reason, session=None, **kwargs):
 		autoImageManagerTimer = AutoImageManagerTimer(session)
 
 
+BackupTime = 0
 class tmp:
 	dir = None
 
 
 def checkImageFiles(files):
 	return len([x for x in files if "kernel" in x and ".bin" in x or x in ("zImage", "uImage", "root_cfe_auto.bin", "root_cfe_auto.jffs2", "oe_kernel.bin", "oe_rootfs.bin", "e2jffs2.img", "rootfs.tar.bz2", "rootfs.ubi", "rootfs.bin")]) >= 2
-
-
-BackupTime = 0
 
 
 class OpenBhImageManager(Screen):
@@ -295,7 +300,12 @@ class OpenBhImageManager(Screen):
 		if not config.imagemanager.backuplocation.choices.choices:  # the location is always one of the choices, unless there are none
 			self["lab1"].setText(_("Device: None available") + "\n" + _("Press 'Menu' to select a storage device"))
 		else:
-			s = statvfs(config.imagemanager.backuplocation.value)
+			try:
+				s = statvfs(config.imagemanager.backuplocation.value)
+			except OSError as err:  # e.g. a dead network mount or a pulled USB device
+				print(f"[ImageManager][populate_List] statvfs failed: {err}")
+				self["lab1"].setText(_("Device: ") + config.imagemanager.backuplocation.value + "\n" + _("Unable to read from the backup device. Please check that it is accessible."))
+				return
 			self["lab1"].setText(_("Device: ") + path.normpath(config.imagemanager.backuplocation.value) + " - " + _("Free space:") + " " + bytesToHumanReadable(s.f_bsize * s.f_bavail) + "\n" + _("Select an image to flash."))
 			self.BackupDirectory = path.join(config.imagemanager.backuplocation.value, "imagebackups", "")
 			try:
@@ -406,10 +416,9 @@ class OpenBhImageManager(Screen):
 		self.BackupRunning = True
 		self["key_green"].setText(_("View progress"))
 		self["key_green"].show()
-		for job in Components.Task.job_manager.getPendingJobs():
-			if job.name.startswith(_("Image manager")):
-				break
-		self.showJobView(job)
+		job = findPendingJob(_("Image manager"))
+		if job:
+			self.showJobView(job)
 
 	def getImagesDownloaded(self, files):
 		imagesFound = []
@@ -452,10 +461,11 @@ class OpenBhImageManager(Screen):
 		self.BackupFiles = BackupFiles(self.session, backuptype=BackupFiles.TYPE_IMAGEMANAGER)
 		Components.Task.job_manager.AddJob(self.BackupFiles.createBackupJob())
 		Components.Task.job_manager.in_background = False
-		for job in Components.Task.job_manager.getPendingJobs():
-			if job.name.startswith(_("Backup manager")):
-				break
-		self.session.openWithCallback(self.settingsBackupDone, JobView, job, cancelable=False, backgroundable=False, afterEventChangeable=False, afterEvent="close")
+		job = findPendingJob(_("Backup manager"))
+		if job:
+			self.session.openWithCallback(self.settingsBackupDone, JobView, job, cancelable=False, backgroundable=False, afterEventChangeable=False, afterEvent="close")
+		else:
+			self.settingsBackupDone()
 
 	def settingsBackupDone(self, *args):
 		if self.BackupFiles.backupSucceeded:
@@ -493,7 +503,6 @@ class OpenBhImageManager(Screen):
 			self.keyRestorez1(retval=False)
 
 	def keyRestorez0(self, retval):
-		print("[ImageManager][keyRestorez0] retval", retval)
 		if retval:
 			message = (_("Do you want to backup eMMC Slots?\nThis will take 1 -> 5 minutes per eMMC Slot"))
 			ybox = self.session.openWithCallback(self.keyRestorez1, MessageBox, message, default=False)
@@ -558,6 +567,7 @@ class OpenBhImageManager(Screen):
 
 	def keyRestore3(self, *args, **kwargs):
 		self.restore_infobox = self.session.open(MessageBox, _("Please wait while the flash prepares."), MessageBox.TYPE_INFO, timeout=240, enable_input=False)
+		self.restore_infobox.onClose.append(self.restoreInfoboxClosed)
 		if config.imagemanager.backuplocation.value.startswith(("/media/autofs", "/media/net")):
 			self.TEMPDESTROOT = tempfile.mkdtemp(prefix="imageRestore")
 		else:
@@ -566,25 +576,41 @@ class OpenBhImageManager(Screen):
 		if self.sel[1].endswith(".zip"):
 			if not path.exists(self.TEMPDESTROOT):
 				mkdir(self.TEMPDESTROOT, 0o755)
-			self.Console.ePopen("unzip -o %s -d %s" % (self.sel[1], self.TEMPDESTROOT), self.keyRestore4)
+			self.Console.ePopen("unzip -o '%s' -d '%s'" % (self.sel[1], self.TEMPDESTROOT), self.keyRestore4)
 		else:
 			self.TEMPDESTROOT = self.sel[1]
 			self.keyRestore4(0, 0)
 
+	def restoreInfoboxClosed(self):
+		self.restore_infobox = None
+
+	def closeRestoreInfobox(self, callback=None):  # it may already have closed itself on its timeout, and closing it twice is fatal
+		if self.restore_infobox:
+			# The session runs the callback once Image Manager is back on top: a dialog opened straight after close() raises "Modal open are allowed only from a screen which is modal".
+			self.restore_infobox.callback = (lambda *args: callback()) if callback else None
+			self.restore_infobox.close()
+		elif callback:
+			callback()
+
 	def keyRestore4(self, result, retval, extra_args=None):
 		if retval == 0:
-			self.session.openWithCallback(self.restore_infobox.close, MessageBox, _("Flash image unzip successful."), MessageBox.TYPE_INFO, timeout=4)
-			MAINDEST = "%s/%s" % (self.TEMPDESTROOT, SystemInfo["imagedir"])
-			if pathExists("%s/SDAbackup" % MAINDEST) and self.multibootslot != 1:
-				self.session.open(MessageBox, _("Multiboot only able to restore this backup to mmc slot1"), MessageBox.TYPE_INFO, timeout=20)
-				print("[ImageManager] SF8008 mmc restore to SDcard failed:\n", end=' ')
-				self.close()
+			if self.restore_infobox:  # no second MessageBox here: one that times out while another dialog is on top crashes enigma2
+				self.restore_infobox["text"].setText(_("Flash image unzip successful."))
 			else:
-				self.keyRestore6(0)
+				MAINDEST = "%s/%s" % (self.TEMPDESTROOT, SystemInfo["imagedir"])
+				if pathExists("%s/SDAbackup" % MAINDEST) and self.multibootslot != 1:
+					print("[ImageManager] SF8008 mmc restore to SDcard failed")
+					self.closeRestoreInfobox()
+					self.session.openWithCallback(self.closeAfterError, MessageBox, _("Multiboot only able to restore this backup to mmc slot1"), MessageBox.TYPE_INFO, timeout=20)
+				else:
+					self.keyRestore6(0)
 		else:
-			self.session.openWithCallback(self.restore_infobox.close, MessageBox, _("Unzip error (also sent to any debug log):\n%s") % result, MessageBox.TYPE_INFO, timeout=20)
 			print("[ImageManager] unzip failed:\n", result)
-			self.close()
+			self.closeRestoreInfobox()  # first, so that Image Manager is closed from the top of the dialog stack
+			self.session.openWithCallback(self.closeAfterError, MessageBox, _("Unzip error (also sent to any debug log):\n%s") % result, MessageBox.TYPE_INFO, timeout=20)
+
+	def closeAfterError(self, *args):
+		self.close()
 
 	def keyRestore6(self, ret):
 		# MAINDEST = "%s/%s" % (self.TEMPDESTROOT, SystemInfo["imagedir"])
@@ -636,6 +662,8 @@ class OpenBhImageManager(Screen):
 		if fbInstance:
 			fbInstance.unlock()
 		print("[ImageManager] ofgwrite retval :", retval)
+		self.closeRestoreInfobox()
+	def ofgwriteResult2(self, result, retval):
 		if retval == 0:
 			if SystemInfo["HasHiSi"] and SystemInfo["HasRootSubdir"] is False and self.HasSDmmc is False:  # sf8008 receiver 1 eMMC parition, No SD card
 				self.session.open(TryQuitMainloop, 2)
@@ -643,6 +671,7 @@ class OpenBhImageManager(Screen):
 				print("[ImageManager] setting slot %s to flag file\n" % self.multibootslot)
 				with open('/dev/block/by-name/flag', 'wb') as f:
 					f.write(struct.pack("B", int(self.multibootslot)))
+				return
 			if SystemInfo["canMultiBoot"]:
 				message = _("Your %s %s has successfully flashed slot %s, enter 'Yes' to reboot new image or 'No' to return to Enigma2.") % (DISPLAYBRAND, MACHINENAME, self.multibootslot)
 				ybox = self.session.openWithCallback(self.FlashQuestion, MessageBox, message, MessageBox.TYPE_YESNO, timeout=30)
@@ -650,20 +679,18 @@ class OpenBhImageManager(Screen):
 			else:
 				self.session.open(TryQuitMainloop, 2)
 		else:
-			self.session.openWithCallback(self.restore_infobox.close, MessageBox, _("ofgwrite error (also sent to any debug log):\n%s") % result, MessageBox.TYPE_INFO, timeout=20)
+			self.session.open(MessageBox, _("ofgwrite error (also sent to any debug log):\n%s") % result, MessageBox.TYPE_INFO, timeout=20)
 			print("[ImageManager] OFGWriteResult failed:\n", result)
 
 	def FlashQuestion(self, answer):
 		if answer is True:
 			tmp_dir = tempfile.mkdtemp(prefix="ImageManagerFlash")
-			Console().ePopen("mount %s %s" % (self.mtdboot, tmp_dir))
+			_mount(self.mtdboot, tmp_dir)  # synchronous: STARTUP is checked straight after
 			if pathExists(path.join(tmp_dir, "STARTUP")):
-				copyfile(path.join(tmp_dir, SystemInfo["canMultiBoot"][self.multibootslot]["startupfile"].replace("boxmode=12'", "boxmode=1'")), path.join(tmp_dir, "STARTUP"))
+				copyfile(path.join(tmp_dir, SystemInfo["canMultiBoot"][self.multibootslot]["startupfile"]), path.join(tmp_dir, "STARTUP"))
 			else:
 				self.session.open(MessageBox, _("Multiboot ERROR! - no STARTUP in boot partition."), MessageBox.TYPE_INFO, timeout=20)
-			Console().ePopen('umount %s' % tmp_dir)
-			if not path.ismount(tmp_dir):
-				rmdir(tmp_dir)
+			_unmountAndRemove(tmp_dir)
 			self.session.open(TryQuitMainloop, 2)
 		else:
 			self.close()
@@ -706,9 +733,10 @@ class OpenBhImageManager(Screen):
 		result = [line.strip().split(" ") for line in lines]
 		print("[ImageManager][VuKexecCopyimage] result", result)
 		for item in result:
-			if '/media/hdd' in item[1] and "/dev/sd" in item[0]:
+			if len(item) > 1 and item[1] == "/media/hdd" and "/dev/sd" in item[0]:
 				installedHDD = True
 				break
+		commands = []
 		if installedHDD and pathExists("/media/hdd"):
 			if not pathExists("/media/hdd/%s" % BOXTYPE):
 				mkdir("/media/hdd/%s" % BOXTYPE)
@@ -716,9 +744,15 @@ class OpenBhImageManager(Screen):
 				if pathExists("/linuxrootfs%s" % slotnum):
 					if pathExists("/media/hdd/%s/linuxrootfs%s/" % (BOXTYPE, slotnum)):
 						rmtree("/media/hdd/%s/linuxrootfs%s" % (BOXTYPE, slotnum), ignore_errors=True)
-					Console().ePopen("cp -R /linuxrootfs%s . /media/hdd/%s/" % (slotnum, BOXTYPE))
+					commands.append("cp -R /linuxrootfs%s /media/hdd/%s/" % (slotnum, BOXTYPE))
 		if not installedHDD:
 			self.session.open(MessageBox, _("ImageManager - no HDD unable to backup Vu Multiboot eMMC slots"), MessageBox.TYPE_INFO, timeout=5)
+		if commands:
+			self.Console.eBatch(commands, self.VuKexecFlashSlot0, debug=True)  # the copies must finish before slot0 is flashed over the eMMC
+		else:
+			self.VuKexecFlashSlot0()
+
+	def VuKexecFlashSlot0(self, *args):
 		self.multibootslot = 0												# set slot0 to be flashed
 		self.Console.ePopen("umount /proc/cmdline", self.keyRestore3)		# tell ofgwrite not Vu Multiboot
 
@@ -1082,8 +1116,12 @@ class ImageBackup(Screen):
 			print(str(e))
 			print("[ImageManager] Device: " + self.BackupDevice + ", I don't seem to have write access to this device.")
 
-		s = statvfs(self.BackupDevice)
-		free = (s.f_bsize * s.f_bavail) // (1024 * 1024)
+		try:
+			s = statvfs(self.BackupDevice)
+			free = (s.f_bsize * s.f_bavail) // (1024 * 1024)
+		except OSError as err:  # e.g. a dead network mount or a pulled USB device
+			print(f"[ImageManager] JobStart: statvfs failed: {err}")
+			free = 0
 		if int(free) < 200:
 			self.startError = _("The backup location does not have enough free space.") + "\n" + (_("%s only has %s MB free.") % (self.BackupDevice, str(free)))
 		else:
@@ -1520,7 +1558,7 @@ class ImageBackup(Screen):
 		if (path.exists(f"{self.MAINDEST}/{self.ROOTFSFILE}") and path.exists(f"{self.MAINDEST}/{self.KERNELFILE}")) or (MODEL in ("h9") and self.h9root):
 			for root, dirs, files in walk(self.MAINDEST):
 				for momo in dirs:
-					chmod(path.join(root, momo), 0o644)
+					chmod(path.join(root, momo), 0o755)
 				for momo in files:
 					chmod(path.join(root, momo), 0o644)
 			print("[ImageManager] Stage5: Image created in " + self.MAINDESTROOT)
@@ -1606,6 +1644,7 @@ class ImageManagerDownload(Screen):
 			"menu": self.close,
 		}, -1)
 		self.imagesList = {}
+		self.setIndex = 0
 		self.expanded = []
 		self.onChangedEntry = []
 		self["list"] = ChoiceList(list=[ChoiceEntryComponent("", ((_("No images found on the selected download server...if password check validity")), "Waiter"))])
@@ -1651,7 +1690,7 @@ class ImageManagerDownload(Screen):
 				and config.imagemanager.developer_password.value != config.imagemanager.developer_password.default:
 				url = path.join(url, config.imagemanager.developer_username.value, config.imagemanager.developer_password.value)
 			try:
-				self.imagesList = dict(json.load(urlopen(url)))
+				self.imagesList = dict(json.load(urlopen(url, timeout=10)))
 			except Exception:
 				print("[ImageManager] no images available for: the '%s' at '%s'" % (boxtype, url))
 				return
@@ -1673,6 +1712,9 @@ class ImageManagerDownload(Screen):
 		if imglist:
 			# print("[ImageManager] [GetImageDistro] imglist: %s" % imglist)
 			self["list"].setList(imglist)
+			if self.setIndex:
+				self["list"].moveToIndex(min(self.setIndex, len(imglist) - 1))
+				self.setIndex = 0
 			self.selectionChanged()
 
 	def selectionChanged(self):
@@ -1710,6 +1752,7 @@ class ImageManagerDownload(Screen):
 				self.expanded.remove(currentSelected[0][0])
 			else:
 				self.expanded.append(currentSelected[0][0])
+			self.setIndex = self["list"].getSelectedIndex()  # the category stays at this index when it is expanded or collapsed
 			self.getImageDistro()
 
 		elif currentSelected[0][1] != "Waiter":
@@ -1728,10 +1771,9 @@ class ImageManagerDownload(Screen):
 			headers, fileurl = self.processAuthLogin(currentSelected[0][1])
 			fileloc = self.BackupDirectory + selectedimage
 			Tools.CopyFiles.downloadFile(fileurl, fileloc, selectedimage.replace("_usb", ""), headers=headers)
-			for job in Components.Task.job_manager.getPendingJobs():
-				if job.name.startswith(_("Downloading")):
-					break
-			self.showJobView(job)
+			job = findPendingJob(_("Downloading"))
+			if job:
+				self.showJobView(job)
 			self.close()
 
 	def showJobView(self, job):
