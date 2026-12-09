@@ -191,6 +191,7 @@ class OpenBhImageManager(Screen):
 		self.BackupRunning = False
 		self.mountAvailable = False
 		self.BackupDirectory = " "
+		self.imageFiles = None  # the image files found when the list was built
 		if SystemInfo["canMultiBoot"]:
 			self.mtdboot = SystemInfo["MBbootdevice"]
 		self.onChangedEntry = []
@@ -244,7 +245,10 @@ class OpenBhImageManager(Screen):
 		else:
 			self["key_green"].hide()
 		self.activityTimer.startLongTimer(5)
-		self.refreshList()  # display any new images that may have been sent too the box since the list was built
+		if self.BackupDirectory != " ":
+			files = self.findImageFiles()
+			if files != self.imageFiles:  # display any new images that may have been sent too the box since the list was built
+				self.refreshList(files)
 
 	def refreshUp(self):
 		self["list"].moveUp()
@@ -260,11 +264,12 @@ class OpenBhImageManager(Screen):
 		self["list"].pageDown()
 		self.selectionChanged()
 
-	def refreshList(self):
+	def refreshList(self, files=None):
 		if self.BackupDirectory == " ":
 			return
 		imglist = []
-		imagesDownloadedList = self.getImagesDownloaded()
+		self.imageFiles = files if files is not None else self.findImageFiles()
+		imagesDownloadedList = self.getImagesDownloaded(self.imageFiles)
 		for image in imagesDownloadedList:
 			imglist.append((image["name"], image["link"]))
 		if imglist:
@@ -415,10 +420,14 @@ class OpenBhImageManager(Screen):
 			(self.EMMCIMG, self.MTDBOOT) = SystemInfo["canBackupEMC"] if SystemInfo["canBackupEMC"] else (None, None)
 			if self.EMMCIMG:
 				message = _("Do you want to backup the image slot or create a recovery backup?") + "\n" + _("This can take up to 20 minutes for recovery backup, 6 minutes for image backup.")
-				ybox = self.session.openWithCallback(self.doBackup, MessageBox, message, MessageBox.TYPE_YESNO, list=[(_("Image backup"), True), (_("Recovery backup"), False)])
+				ybox = self.session.openWithCallback(self.backupTypeChosen, MessageBox, message, MessageBox.TYPE_YESNO, list=[(_("Image backup"), "image"), (_("Recovery backup"), "recovery")])
 				ybox.setTitle(_("Backup confirmation"))
 			else:
 				self.doBackup(True)
+
+	def backupTypeChosen(self, answer):
+		if answer:  # False when the question is closed with EXIT
+			self.doBackup(answer == "image")
 
 	def doBackup(self, answer):
 		print(f"[ImageManager][doBackup] answer:{answer}")
@@ -432,21 +441,25 @@ class OpenBhImageManager(Screen):
 				break
 		self.showJobView(job)
 
-	def getImagesDownloaded(self):
-		def getImages(files):
-			for file in files:
-				try:
-					mtime = stat(file).st_mtime
-				except FileNotFoundError:  # possible race caused by file pruning removing expired files
-					continue
-				imagesFound.append({'link': file, 'name': file.split(ossep)[-1], 'mtime': mtime})
+	def getImagesDownloaded(self, files):
+		imagesFound = []
+		for file in files:
+			try:
+				mtime = stat(file).st_mtime
+			except FileNotFoundError:  # possible race caused by file pruning removing expired files
+				continue
+			imagesFound.append({'link': file, 'name': file.split(ossep)[-1], 'mtime': mtime})
+		imagesFound.sort(key=lambda x: x['mtime'], reverse=True)
+		# print("[ImageManager][getImagesDownloaded] imagesFound=%s" % imagesFound)
+		return imagesFound
 
+	def findImageFiles(self):  # the image zips of this box in the locations searched
 		def checkMachineNameInFilename(filename):
 			return model in filename or "-" + device_name + "-" in filename
 
 		model = MACHINEBUILD
 		device_name = PLiDevice()
-		imagesFound = []
+		files = []
 		if config.imagemanager.extensive_location_search.value:
 			mediaList = ['/media/%s' % x for x in listdir('/media')] + (['/media/net/%s' % x for x in listdir('/media/net')] if path.isdir('/media/net') else []) + (['/media/autofs/%s' % x for x in listdir('/media/autofs')] if path.isdir('/media/autofs') else [])
 		else:
@@ -456,15 +469,13 @@ class OpenBhImageManager(Screen):
 				medialist = listdir(media)
 			except FileNotFoundError:
 				continue
-			getImages([path.join(media, x) for x in medialist if path.splitext(x)[1] == ".zip" and checkMachineNameInFilename(x)])
+			files += [path.join(media, x) for x in medialist if path.splitext(x)[1] == ".zip" and checkMachineNameInFilename(x)]
 			for folder in ["imagebackups", "downloaded_images", "images"]:
 				if folder in medialist:
 					media2 = path.join(media, folder)
 					if path.isdir(media2) and not path.islink(media2) and not path.ismount(media2):
-						getImages([path.join(media2, x) for x in listdir(media2) if path.splitext(x)[1] == ".zip" and checkMachineNameInFilename(x)])
-		imagesFound.sort(key=lambda x: x['mtime'], reverse=True)
-		# print("[ImageManager][getImagesDownloaded] imagesFound=%s" % imagesFound)
-		return imagesFound
+						files += [path.join(media2, x) for x in listdir(media2) if path.splitext(x)[1] == ".zip" and checkMachineNameInFilename(x)]
+		return sorted(files)
 
 	def doSettingsBackup(self):
 		from Plugins.SystemPlugins.OBH.BackupManager import BackupFiles
