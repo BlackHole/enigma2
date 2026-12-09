@@ -11,6 +11,7 @@ from Tools.BoundFunction import boundFunction
 from .BackupManager import BackupManagerautostart
 from .ImageManager import ImageManagerautostart
 from .IPKInstaller import IpkgInstaller
+from .ScriptRunner import OpenBhScriptRunner  # also defines config.scriptrunner, which Plugins() reads
 from .SwapManager import SwapAutostart
 
 
@@ -146,7 +147,6 @@ def MountManagerMenu(session, **kwargs):
 
 
 def ScriptRunner(session):
-	from .ScriptRunner import OpenBhScriptRunner
 	return OpenBhScriptRunner(session)
 
 
