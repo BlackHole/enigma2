@@ -20,14 +20,6 @@ from Screens.Screen import Screen
 config.swapmanager = ConfigSubsection()
 config.swapmanager.swapautostart = ConfigYesNo(default=False)
 
-# start: temp code - used due to config variable change
-config.obhsettings.swapautostart = ConfigYesNo(default=False)
-if config.obhsettings.swapautostart.value:
-	config.swapmanager.swapautostart.value = True
-	# switch off so doesn't happen on any subsuquent run
-	config.obhsettings.swapautostart.value = False
-	config.obhsettings.swapautostart.save()
-# end: temp code
 startswap = None
 
 
@@ -207,10 +199,6 @@ class OpenBhSwap(Screen):
 
 	def getSwapDevice(self):
 		self.activityTimer.stop()
-		if path.exists("/etc/rcS.d/S98SwapManager"):
-			remove("/etc/rcS.d/S98SwapManager")
-			config.swapmanager.swapautostart.value = True
-			config.swapmanager.swapautostart.save()
 		if path.exists("/tmp/swapdevices.tmp"):
 			remove("/tmp/swapdevices.tmp")
 		self.Console.ePopen("/sbin/blkid", self.updateSwap2)
