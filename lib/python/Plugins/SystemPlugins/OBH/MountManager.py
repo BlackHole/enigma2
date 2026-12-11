@@ -1,6 +1,6 @@
 import errno
 import subprocess
-from os import mkdir, path, rename, statvfs, system
+from os import mkdir, path, rename, system
 import re
 
 from enigma import getDeviceDB, eTimer
@@ -12,7 +12,7 @@ from Components.config import getConfigListEntry, ConfigSelection, NoSave
 from Components.Console import Console
 from Components.Harddisk import bytesToHumanReadable, filesystemUsage, getBlockDeviceSizeBytes
 from Components.Sources.List import List
-from Components.SystemInfo import SystemInfo, DISPLAYBRAND, MACHINENAME, MODEL, UBIMB
+from Components.SystemInfo import SystemInfo, DISPLAYBRAND, MACHINENAME, UBIMB
 from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 from Screens.Standby import QUIT_REBOOT, TryQuitMainloop
@@ -28,6 +28,8 @@ blacklistedDisks = [
 	254,  	# LOCAL/EXPERIMENTAL USE
 	259  	# MMC block devices (/dev/mmcblk0=0, /dev/mmcblk0p1=1, /dev/mmcblk1=8)
 ]
+
+hddConsole = Console()  # not owned by the panel, so "Use as HDD" is not killed when the panel closes
 
 
 def readFile(filename):
@@ -65,24 +67,21 @@ def getProcPartitions(partitionList, panel):
 			devMajor = int(devmajor)
 			if devMajor in blacklistedDisks:  # Ignore all blacklisted devices.
 				continue
-			if device != "mmcblk0p3":
-				continue
-			else:
-				if devMajor == 179:
-					if not SystemInfo["HasSDnomount"]:  # Only interested in h9/i55/h9combo(+dups) mmc partitions.  h9combo(+dups) uses mmcblk1p[0-3].
+			if devMajor == 179:
+				if not SystemInfo["HasSDnomount"]:  # Only interested in h9/i55/h9combo(+dups) mmc partitions.  h9combo(+dups) uses mmcblk1p[0-3].
+					continue
+				if SystemInfo["HasH9SD"]:
+					if not re.search("mmcblk0p1", device):  # h9/i55 only mmcblk0p1 mmc partition
 						continue
-					if SystemInfo["HasH9SD"]:
-						if not re.search("mmcblk0p1", device):  # h9/i55 only mmcblk0p1 mmc partition
-							continue
-						if SystemInfo["HasMMC"]:  # With h9/i55 reject mmcblk0p1 mmc partition if root device.
-							continue
-					if SystemInfo["HasSDnomount"][0] and not re.search("mmcblk1p[0-3]", device):  # h9combo(+dups) uses mmcblk1p[0-3] include
+					if SystemInfo["HasMMC"]:  # With h9/i55 reject mmcblk0p1 mmc partition if root device.
 						continue
-				if devMajor == 8:
-					if not re.search("sd[a-z][1-9]", device):  # If storage use partitions only.
-						continue
-					if SystemInfo["HasHiSi"] and path.exists("/dev/sda4") and re.search("sd[a][1-4]", device):  # Sf8008 using SDcard for slots ---> exclude
-						continue
+				if SystemInfo["HasSDnomount"][0] and not re.search("mmcblk1p[0-3]", device):  # h9combo(+dups) uses mmcblk1p[0-3] include
+					continue
+			if devMajor == 8:
+				if not re.search("sd[a-z][1-9]", device):  # If storage use partitions only.
+					continue
+				if SystemInfo["HasHiSi"] and path.exists("/dev/sda4") and re.search("sd[a][1-4]", device):  # Sf8008 using SDcard for slots ---> exclude
+					continue
 			if device in partitions:  # If device is already in partition list ignore it.
 				continue
 			if UBIMB and SystemInfo["canMultiBoot"] and getDiskName(SystemInfo["BootDevice"]) == getDiskName(device):  # don't show the boot device
@@ -138,21 +137,19 @@ def buildPartitionInfo(partition, partitionList, panel):
 
 	with open("/proc/mounts", "r") as f:
 		for line in f.readlines():
-			if line.find(partition) != -1:
-				parts = line.strip().split()
+			parts = line.strip().split()
+			if parts[:1] == ["/dev/" + partition]:
 				mediamount = parts[1]		# media mount e.g. /media/xxxxx
 				_format = parts[2]		# _format e.g. ext4
 # Also, map any fuseblk fstype to the real file-system behind it...
 # Use blkid to get the info we need....
 #
 				if _format == 'fuseblk':
-					import subprocess
 					res = subprocess.run(['blkid', '-sTYPE', '-ovalue', parts[0]], capture_output=True)
 					if res.returncode == 0:
 						_format = res.stdout.decode().strip()
 				rw = parts[3]			# read/write
 				break
-	print(f"[MountManager1][buildPartitionInfo] mediamount:{mediamount}")
 	if mediamount == "/" and SystemInfo["HasKexecMultiboot"]:
 		return
 	size = getBlockDeviceSizeBytes("/dev/" + partition)
@@ -160,7 +157,7 @@ def buildPartitionInfo(partition, partitionList, panel):
 		size = filesystemUsage(mediamount)[0]
 	description = _("Size: %s") % bytesToHumanReadable(size) if size is not None else _("Size: unavailable")
 
-	if SystemInfo["MountManager"]:  # called by OBHevicesPanel else DeviceMountSetup
+	if panel:  # OpenBhDevicesPanel, else DeviceMountSetup
 		if rw.startswith("rw"):
 			rw = " R/W"
 		elif rw.startswith("ro"):
@@ -241,10 +238,14 @@ class OpenBhDevicesPanel(Screen):
 			"blue": self.mount,
 			"menu": self.close
 		})
-		self.Console = Console()
 		self.activityTimer = eTimer()
 		self.activityTimer.timeout.get().append(self.findPartitions)
+		self.onClose.append(self.panelClosed)
 		self.setTimer()
+
+	def panelClosed(self):  # let a running "Use as HDD" finish, but do not report back to the closed panel
+		for item in hddConsole.appContainers.values():
+			item.callback = None
 
 	def selectionChanged(self):
 		sel = self["list"].getCurrent()  # partitionInfo = (name, description, png, partition, mediamount)
@@ -300,7 +301,7 @@ class OpenBhDevicesPanel(Screen):
 		if sel and sel[4] != "/":
 			device = "/dev/" + sel[3]
 			if sel[4] != "/media/hdd":
-				self.Console.ePopen("/sbin/blkid | grep '^%s:'" % device, self.addFstab, [device])
+				hddConsole.ePopen("/sbin/blkid | grep '^%s:'" % device, self.addFstab, [device])
 			else:
 				self.session.open(MessageBox, _("This device is already mounted as HDD."), MessageBox.TYPE_INFO, timeout=10, close_on_any_key=True)
 
@@ -328,7 +329,7 @@ class OpenBhDevicesPanel(Screen):
 			with open("/etc/fstab", "a") as fd:
 				line = self.device_uuid + "\t/media/hdd\tauto\tdefaults\t0 0\n"
 				fd.write(line)
-			self.Console.ePopen("umount %s; umount /media/hdd; mount -a" % self.device, self.setTimer)
+			hddConsole.ePopen("umount %s; umount /media/hdd; mount -a" % self.device, self.setTimer)
 
 
 class DeviceMountSetup(ConfigListScreen, Screen):

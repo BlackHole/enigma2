@@ -26,31 +26,31 @@ from Components.Converter.Poll import Poll
 
 # /proc/net/dev fields after the interface name
 RX_BYTES, RX_ERRORS, RX_DROPPED, TX_BYTES, TX_ERRORS, TX_DROPPED = 0, 2, 3, 8, 10, 11
-MB = 1024 * 1024
+MB = 1000 * 1000  # network speeds and totals in decimal units, as before (OpenBh)
 
 
 class VNetSpeedInfo(Poll, Converter):
 	# speeds are per second, totals are megabytes since the last restart
 	# RC/TM types show LAN if there is LAN traffic, otherwise WLAN
 	OUTPUTS = {
-		"RCL": ("%3.1fMb/s", "lan", "rx_mbit"),
-		"TML": ("%3.1fMb/s", "lan", "tx_mbit"),
-		"RCW": ("%3.1fMb/s", "wlan", "rx_mbit"),
-		"TMW": ("%3.1fMb/s", "wlan", "tx_mbit"),
+		"RCL": ("%3.2fMb/s", "lan", "rx_mbit"),
+		"TML": ("%3.2fMb/s", "lan", "tx_mbit"),
+		"RCW": ("%3.2fMb/s", "wlan", "rx_mbit"),
+		"TMW": ("%3.2fMb/s", "wlan", "tx_mbit"),
 		"RCLT": ("%d", "lan", "rx_total"),
 		"TMLT": ("%d", "lan", "tx_total"),
 		"RCWT": ("%d", "wlan", "rx_total"),
 		"TMWT": ("%d", "wlan", "tx_total"),
-		"RCL_MB": ("%3.1fMb/s", "lan", "rx_mbyte"),
-		"TML_MB": ("%3.1fMb/s", "lan", "tx_mbyte"),
-		"RCW_MB": ("%3.1fMb/s", "wlan", "rx_mbyte"),
-		"TMW_MB": ("%3.1fMb/s", "wlan", "tx_mbyte"),
-		"RC": ("%3.1fMb/s", "net", "rx_mbit"),
-		"TM": ("%3.1fMb/s", "net", "tx_mbit"),
+		"RCL_MB": ("%3.2fMB/s", "lan", "rx_mbyte"),
+		"TML_MB": ("%3.2fMB/s", "lan", "tx_mbyte"),
+		"RCW_MB": ("%3.2fMB/s", "wlan", "rx_mbyte"),
+		"TMW_MB": ("%3.2fMB/s", "wlan", "tx_mbyte"),
+		"RC": ("%3.2fMb/s", "net", "rx_mbit"),
+		"TM": ("%3.2fMb/s", "net", "tx_mbit"),
 		"RCT": ("%d", "net", "rx_total"),
 		"TMT": ("%d", "net", "tx_total"),
-		"RC_MB": ("%3.1fMb/s", "net", "rx_mbyte"),
-		"TM_MB": ("%3.1fMb/s", "net", "tx_mbyte"),
+		"RC_MB": ("%3.2fMB/s", "net", "rx_mbyte"),
+		"TM_MB": ("%3.2fMB/s", "net", "tx_mbyte"),
 		"ERR_RCL": ("%d", "lan", "rx_errors"),
 		"ERR_TML": ("%d", "lan", "tx_errors"),
 		"DRO_RCL": ("%d", "lan", "rx_dropped"),

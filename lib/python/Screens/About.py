@@ -1,9 +1,13 @@
-from os import listdir, path as ospath, popen
+from os import listdir, path as ospath
 from platform import libc_ver
 from re import search, sub
 from requests import get
 from sys import version_info, version as pyversion
-from enigma import eTimer, getDesktop, getEnigmaLastCommitDate, getEnigmaLastCommitHash, getEGLVersionString, getGLESVersionString, eDVBCSAEngine
+from enigma import eTimer, getDesktop, getEnigmaLastCommitDate, getEnigmaLastCommitHash, getEGLVersionString, getGLESVersionString
+try:
+	from enigma import eDVBCSAEngine  # soft-CSA (libdvbcsa) builds only, dmxcsa builds don't have it
+except ImportError:
+	eDVBCSAEngine = None
 from Components.About import getBoxUptime, getCPUArch, getEnigmaUptime, getIfConfig, getIfTransferredData
 from Components.ActionMap import ActionMap
 from Components.Button import Button
@@ -31,7 +35,7 @@ from twisted.internet import threads
 def getFlashDateString():
 	if ospath.isfile('/etc/install'):
 		with open("/etc/install", "r") as f:
-			return _formatDate(f.read())
+			return _formatDate(f.read().strip())
 	else:
 		return _("unknown")
 
@@ -270,7 +274,7 @@ class About(AboutBase):
 		AboutText += _("GCC version:\t%s\n") % getGccVersion()
 		AboutText += _("Glibc version:\t%s\n") % getGlibcVersion()
 		AboutText += _("FFmpeg version:\t%s\n") % getVersionFromOpkg("ffmpeg")
-		if eDVBCSAEngine.isAvailable():
+		if eDVBCSAEngine is not None and eDVBCSAEngine.isAvailable():
 			AboutText += _("Libdvbcsa version:\t%s\n") % (eDVBCSAEngine.getLibraryVersion())
 		if fileReadLine("/sys/module/dmxcsa/initstate") == "live":
 			dmxcsaVersion = fileReadLine("/sys/module/dmxcsa/version").title().replace("-", " ")
@@ -373,7 +377,12 @@ class AboutUserInstalledPlugins(AboutBase):
 		self.onLayoutFinish.append(self.startfetch)
 
 	def startfetch(self):
-		threads.deferToThread(self.reader.run, self.callback)
+		threads.deferToThread(self.fetch).addCallback(self.callback)  # callback runs in the main thread
+
+	def fetch(self):
+		plugins = []
+		self.reader.run(plugins.extend)
+		return plugins
 
 	def callback(self, plugins):
 		if plugins:
@@ -449,7 +458,7 @@ class Devices(AboutBase):
 
 		networkmountinfo = []
 		for device in mountdict:
-			if device.startswith(("192", "//192")):  # LAN IP starting 192.xxx.xxx.xxx (Is this a good check? Will all LAN IPs start 192? No!)
+			if device.startswith("//") or ":/" in device:  # cifs "//host/share" or nfs "host:/path"
 				ipaddress = mountdict[device][0]
 				mounttotal = mountdict[device][1]
 				mountfree = mountdict[device][3]
@@ -493,11 +502,11 @@ class SystemMemoryInfo(AboutBase):
 				SwapFree = out_lines[lidx].split()
 				self.AboutText += _("Free swap:") + "\t" + bytesToHumanReadable(int(SwapFree[1]) * 1024) + "\n\n"
 
-		flash = df_h(find="/")[0]
-
-		self.AboutText += self.addColor(_("FLASH")) + "\n"
-		self.AboutText += _("Total:") + "\t" + flash[1] + "\n"
-		self.AboutText += _("Free:") + "\t" + flash[3] + "\n\n"
+		flash = df_h(find="/")
+		if flash:
+			self.AboutText += self.addColor(_("FLASH")) + "\n"
+			self.AboutText += _("Total:") + "\t" + flash[0][1] + "\n"
+			self.AboutText += _("Free:") + "\t" + flash[0][3] + "\n\n"
 
 		self["AboutScrollLabel"].setText(self.AboutText)
 
@@ -572,79 +581,37 @@ class SystemNetworkInfo(AboutBase):
 				from Plugins.SystemPlugins.WirelessLan.Wlan import iStatus
 
 				self.iStatus = iStatus
-			except:
+			except ImportError:
 				pass
-			self.resetList()
 			self.onClose.append(self.cleanup)
 		self.onLayoutFinish.append(self.updateStatusbar)
 
 	def createscreen(self):
 		self.AboutText = ""
 		self.iface = "eth0"
-		eth0 = getIfConfig("eth0")
-		if "addr" in eth0:
-			self.AboutText += _("IP:") + "\t" + eth0["addr"] + "\n"
-			if "netmask" in eth0:
-				self.AboutText += _("Netmask:") + "\t" + eth0["netmask"] + "\n"
-			if "hwaddr" in eth0:
-				self.AboutText += _("MAC:") + "\t" + eth0["hwaddr"] + "\n"
-			self.iface = "eth0"
-
-		eth1 = getIfConfig("eth1")
-		if "addr" in eth1:
-			self.AboutText += _("IP:") + "\t" + eth1["addr"] + "\n"
-			if "netmask" in eth1:
-				self.AboutText += _("Netmask:") + "\t" + eth1["netmask"] + "\n"
-			if "hwaddr" in eth1:
-				self.AboutText += _("MAC:") + "\t" + eth1["hwaddr"] + "\n"
-			self.iface = "eth1"
-
-		ra0 = getIfConfig("ra0")
-		if "addr" in ra0:
-			self.AboutText += _("IP:") + "\t" + ra0["addr"] + "\n"
-			if "netmask" in ra0:
-				self.AboutText += _("Netmask:") + "\t" + ra0["netmask"] + "\n"
-			if "hwaddr" in ra0:
-				self.AboutText += _("MAC:") + "\t" + ra0["hwaddr"] + "\n"
-			self.iface = "ra0"
-
-		wlan0 = getIfConfig("wlan0")
-		if "addr" in wlan0:
-			self.AboutText += _("IP:") + "\t" + wlan0["addr"] + "\n"
-			if "netmask" in wlan0:
-				self.AboutText += _("Netmask:") + "\t" + wlan0["netmask"] + "\n"
-			if "hwaddr" in wlan0:
-				self.AboutText += _("MAC:") + "\t" + wlan0["hwaddr"] + "\n"
-			self.iface = "wlan0"
-
-		wlan3 = getIfConfig("wlan3")
-		if "addr" in wlan3:
-			self.AboutText += _("IP:") + "\t" + wlan3["addr"] + "\n"
-			if "netmask" in wlan3:
-				self.AboutText += _("Netmask:") + "\t" + wlan3["netmask"] + "\n"
-			if "hwaddr" in wlan3:
-				self.AboutText += _("MAC:") + "\t" + wlan3["hwaddr"] + "\n"
-			self.iface = "wlan3"
+		for iface in ("eth0", "eth1", "ra0", "wlan0", "wlan3"):
+			ifconfig = getIfConfig(iface)
+			if "addr" in ifconfig:
+				self.AboutText += _("IP:") + "\t" + ifconfig["addr"] + "\n"
+				if "netmask" in ifconfig:
+					self.AboutText += _("Netmask:") + "\t" + ifconfig["netmask"] + "\n"
+				if "hwaddr" in ifconfig:
+					self.AboutText += _("MAC:") + "\t" + ifconfig["hwaddr"] + "\n"
+				self.iface = iface
 
 		rx_bytes, tx_bytes = getIfTransferredData(self.iface)
 		self.AboutText += "\n" + _("Data received:") + "\t" + networkBytesToDecimalBits(int(rx_bytes)) + "\n"
 		self.AboutText += _("Data sent:") + "\t" + networkBytesToDecimalBits(int(tx_bytes)) + "\n"
-		for line in popen("ethtool %s |grep Speed" % self.iface, "r"):
-			line = line.strip().split(":")
-			line = line[1].replace(" ", "")
-			if "Speed:" in line:
-				self.AboutText += _("Speed:") + "\t" + line + _("Mb/s")
-		hostname = open("/proc/sys/kernel/hostname").read()
+		speed = fileReadLine(f"/sys/class/net/{self.iface}/speed", default="")  # -1 or unreadable when there is no link
+		if speed.isdigit() and int(speed) > 0:
+			self.AboutText += _("Speed:") + "\t" + speed + _("Mb/s") + "\n"
+		hostname = fileReadLine("/proc/sys/kernel/hostname", default="")
 		self.AboutText += "\n" + _("Hostname:") + "\t" + hostname + "\n"
 		self["AboutScrollLabel"].setText(self.AboutText)
 
 	def cleanup(self):
 		if self.iStatus:
 			self.iStatus.stopWlanConsole()
-
-	def resetList(self):
-		if self.iStatus:
-			self.iStatus.getDataForInterface(self.iface, self.getInfoCB)
 
 	def getInfoCB(self, data, status):
 		self.LinkState = None
@@ -740,16 +707,21 @@ class SystemNetworkInfo(AboutBase):
 			iNetwork.getLinkState(self.iface, self.dataAvail)
 			self["devicepic"].setPixmapNum(0)
 		self["devicepic"].show()
-		threads.deferToThread(self.getWanIP)
+		threads.deferToThread(self.getWanIP).addCallback(self.showWanIP)  # showWanIP runs in the main thread
 
 	def getWanIP(self):
 		try:
 			r = get("http://ipecho.net/plain", timeout=1)
 			r.raise_for_status()
-			self.AboutText += _("Wan IP:") + "\t" + r.content.decode() + "\n"
-			self["AboutScrollLabel"].setText(self.AboutText)
+			return r.content.decode().strip()
 		except Exception as err:
 			print("[SystemNetworkInfo][getWanIP] error fetching Wan IP:\n", err, "\n")
+		return ""
+
+	def showWanIP(self, wanIP):
+		if wanIP:
+			self.AboutText += _("Wan IP:") + "\t" + wanIP + "\n"
+			self["AboutScrollLabel"].setText(self.AboutText)
 
 	def dataAvail(self, data):
 		self.LinkState = None
