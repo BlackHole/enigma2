@@ -346,7 +346,7 @@ def createTimer(xml):
 		}[afterevent]  # noqa: E123
 	autosleepinstandbyonly = str(xml.get("autosleepinstandbyonly") or "no")
 	autosleepdelay = str(xml.get("autosleepdelay") or "0")
-	autosleeprepeat = str(xml.get("autosleeprepeat") or "once")
+	autosleeprepeat = str(xml.get("autosleeprepeat") or "once") if timertype in (TIMERTYPE.AUTOSTANDBY, TIMERTYPE.AUTODEEPSTANDBY) else "once"  # other types can keep it from before they were changed from an auto type
 
 	entry = PowerTimerEntry(begin, end, disabled, afterevent, timertype)
 	entry.autosleepinstandbyonly = autosleepinstandbyonly
@@ -359,7 +359,7 @@ def createTimer(xml):
 	# Also, ensure that the timer repeated is cleared if we have an autosleeprepeat
 	#
 	if entry.autosleeprepeat == "repeated":
-		begin = end = time() + 30
+		entry.begin = entry.end = int(time()) + 30
 		entry.repeated = 0
 	else:
 		entry.repeated = int(repeated)
@@ -423,8 +423,7 @@ class PowerTimer(Timer):
 				insort(self.processed_timers, w)
 
 		# Remove old timers as set in config (from RecordTimer settings...)
-		# Pass in whether this is an AutosleepRepeat timer.
-		self.cleanupLogs(config.recording.keep_timers.value, config.recording.keep_finished_timer_logs.value, (str(w.autosleeprepeat) == "repeated"))
+		self.cleanupLogs(config.recording.keep_timers.value, config.recording.keep_finished_timer_logs.value)
 		self.stateChanged(w)
 		if dosave:
 			self.saveTimer()
@@ -438,7 +437,17 @@ class PowerTimer(Timer):
 
 		# put out a message when at least one timer overlaps
 		checkit = True
+		loaded = set()
 		for timer in root.findall("timer"):
+			key = dict(timer.attrib)
+			if key.get("autosleeprepeat") == "repeated" and key.get("timertype") in ("autostandby", "autodeepstandby"):  # begin and end are set again when a repeating auto sleep timer starts
+				key.pop("begin", None)
+				key.pop("end", None)
+			key = tuple(sorted(key.items()))
+			if key in loaded:
+				print("[PowerTimer] skipping duplicate timer", key)
+				continue
+			loaded.add(key)
 			newTimer = createTimer(timer)
 			if (self.record(newTimer, True, dosave=False) is not None) and (checkit is True):
 				from Tools.Notifications import AddPopup

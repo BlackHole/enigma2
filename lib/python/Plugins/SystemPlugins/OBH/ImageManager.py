@@ -123,8 +123,6 @@ def ImageManagerautostart(reason, session=None, **kwargs):
 
 
 BackupTime = 0
-class tmp:
-	dir = None
 
 
 def checkImageFiles(files):
@@ -243,6 +241,8 @@ class OpenBhImageManager(Screen):
 		else:
 			self["key_green"].hide()
 		self.activityTimer.startLongTimer(5)
+		if self.mountAvailable:  # the free space changes without the list of images changing, e.g. while a backup is written
+			self.showDevice()
 		if self.BackupDirectory != " ":
 			files = self.findImageFiles()
 			if files != self.imageFiles:  # display any new images that may have been sent too the box since the list was built
@@ -290,6 +290,16 @@ class OpenBhImageManager(Screen):
 	def JobViewCB(self, in_background):
 		Components.Task.job_manager.in_background = in_background
 
+	def showDevice(self):  # returns False when the backup device cannot be read
+		try:
+			s = statvfs(config.imagemanager.backuplocation.value)
+		except OSError as err:  # e.g. a dead network mount or a pulled USB device
+			print(f"[ImageManager][showDevice] statvfs failed: {err}")
+			self["lab1"].setText(_("Device: ") + config.imagemanager.backuplocation.value + "\n" + _("Unable to read from the backup device. Please check that it is accessible."))
+			return False
+		self["lab1"].setText(_("Device: ") + path.normpath(config.imagemanager.backuplocation.value) + " - " + _("Free space:") + " " + bytesToHumanReadable(s.f_bsize * s.f_bavail) + "\n" + _("Select an image to flash."))
+		return True
+
 	def populate_List(self):
 		self["mainactions"].setEnabled(False)
 		self.mountAvailable = False
@@ -300,13 +310,8 @@ class OpenBhImageManager(Screen):
 		if not config.imagemanager.backuplocation.choices.choices:  # the location is always one of the choices, unless there are none
 			self["lab1"].setText(_("Device: None available") + "\n" + _("Press 'Menu' to select a storage device"))
 		else:
-			try:
-				s = statvfs(config.imagemanager.backuplocation.value)
-			except OSError as err:  # e.g. a dead network mount or a pulled USB device
-				print(f"[ImageManager][populate_List] statvfs failed: {err}")
-				self["lab1"].setText(_("Device: ") + config.imagemanager.backuplocation.value + "\n" + _("Unable to read from the backup device. Please check that it is accessible."))
+			if not self.showDevice():
 				return
-			self["lab1"].setText(_("Device: ") + path.normpath(config.imagemanager.backuplocation.value) + " - " + _("Free space:") + " " + bytesToHumanReadable(s.f_bsize * s.f_bavail) + "\n" + _("Select an image to flash."))
 			self.BackupDirectory = path.join(config.imagemanager.backuplocation.value, "imagebackups", "")
 			try:
 				if not path.exists(self.BackupDirectory):
@@ -444,16 +449,19 @@ class OpenBhImageManager(Screen):
 		else:
 			mediaList = [config.imagemanager.backuplocation.value]
 		for media in mediaList:
-			try:  # /media/autofs/xxx will crash listdir if "xxx" is inactive (e.g. dropped network link). os.access reports True for "xxx" so it seems we are forced to try/except here.
+			try:  # /media/autofs/xxx will crash listdir if "xxx" is inactive (e.g. dropped network link), not always with FileNotFoundError (e.g. a timeout). os.access reports True for "xxx" so it seems we are forced to try/except here.
 				medialist = listdir(media)
-			except FileNotFoundError:
+			except OSError:
 				continue
 			files += [path.join(media, x) for x in medialist if path.splitext(x)[1] == ".zip" and checkMachineNameInFilename(x)]
 			for folder in ["imagebackups", "downloaded_images", "images"]:
 				if folder in medialist:
 					media2 = path.join(media, folder)
 					if path.isdir(media2) and not path.islink(media2) and not path.ismount(media2):
-						files += [path.join(media2, x) for x in listdir(media2) if path.splitext(x)[1] == ".zip" and checkMachineNameInFilename(x)]
+						try:
+							files += [path.join(media2, x) for x in listdir(media2) if path.splitext(x)[1] == ".zip" and checkMachineNameInFilename(x)]
+						except OSError:  # as above, e.g. the share dropped since it was listed
+							pass
 		return sorted(files)
 
 	def doSettingsBackup(self):
@@ -576,7 +584,7 @@ class OpenBhImageManager(Screen):
 		if self.sel[1].endswith(".zip"):
 			if not path.exists(self.TEMPDESTROOT):
 				mkdir(self.TEMPDESTROOT, 0o755)
-			self.Console.ePopen("unzip -o '%s' -d '%s'" % (self.sel[1], self.TEMPDESTROOT), self.keyRestore4)
+			self.Console.ePopen(["unzip", "unzip", "-o", self.sel[1], "-d", self.TEMPDESTROOT], self.keyRestore4)  # no shell, so any character in the paths is safe
 		else:
 			self.TEMPDESTROOT = self.sel[1]
 			self.keyRestore4(0, 0)
@@ -596,13 +604,12 @@ class OpenBhImageManager(Screen):
 		if retval == 0:
 			if self.restore_infobox:  # no second MessageBox here: one that times out while another dialog is on top crashes enigma2
 				self.restore_infobox["text"].setText(_("Flash image unzip successful."))
+			MAINDEST = "%s/%s" % (self.TEMPDESTROOT, SystemInfo["imagedir"])
+			if pathExists("%s/SDAbackup" % MAINDEST) and self.multibootslot != 1:
+				print("[ImageManager] SF8008 mmc restore to SDcard failed")
+				self.closeRestoreInfobox(lambda: self.session.openWithCallback(self.closeAfterError, MessageBox, _("Multiboot only able to restore this backup to mmc slot1"), MessageBox.TYPE_INFO, timeout=20))
 			else:
-				MAINDEST = "%s/%s" % (self.TEMPDESTROOT, SystemInfo["imagedir"])
-				if pathExists("%s/SDAbackup" % MAINDEST) and self.multibootslot != 1:
-					print("[ImageManager] SF8008 mmc restore to SDcard failed")
-					self.closeRestoreInfobox(lambda: self.session.openWithCallback(self.closeAfterError, MessageBox, _("Multiboot only able to restore this backup to mmc slot1"), MessageBox.TYPE_INFO, timeout=20))
-				else:
-					self.keyRestore6(0)
+				self.keyRestore6(0)
 		else:
 			print("[ImageManager] unzip failed:\n", result)
 			self.closeRestoreInfobox(lambda: self.session.openWithCallback(self.closeAfterError, MessageBox, _("Unzip error (also sent to any debug log):\n%s") % result, MessageBox.TYPE_INFO, timeout=20))  # Image Manager must be on top again before it can close
@@ -1117,12 +1124,12 @@ class ImageBackup(Screen):
 
 		try:
 			s = statvfs(self.BackupDevice)
-			free = (s.f_bsize * s.f_bavail) // (1024 * 1024)
+			free = s.f_frsize * s.f_bavail
 		except OSError as err:  # e.g. a dead network mount or a pulled USB device
 			print(f"[ImageManager] JobStart: statvfs failed: {err}")
 			free = 0
-		if int(free) < 200:
-			self.startError = _("The backup location does not have enough free space.") + "\n" + (_("%s only has %s MB free.") % (self.BackupDevice, str(free)))
+		if free < 200 * 1024 * 1024:
+			self.startError = _("The backup location does not have enough free space.") + "\n" + (_("%s only has %s free.") % (self.BackupDevice, bytesToHumanReadable(free)))
 		else:
 			self.MemCheck()
 
