@@ -5109,7 +5109,18 @@ int eServiceMP3::getNumberOfTracks()
 int eServiceMP3::getCurrentTrack()
 {
 	if (m_currentAudioStream == -1)
-		g_object_get (G_OBJECT (m_gst_playbin), "current-audio", &m_currentAudioStream, NULL);
+	{
+		/* Report playbin's default track, but do not store it: m_currentAudioStream
+		 * stays -1 until a track is really selected, so the automatic language
+		 * selection still runs when the pipeline reaches PLAYING. Skins (the audio
+		 * codec/channel icons of ServiceInfoBar, the ServiceInfo converter) ask for
+		 * the current track on evUpdatedInfo while the tracks are being listed,
+		 * before that; storing the default there always played the first track. */
+		int current = -1;
+		if (m_gst_playbin)
+			g_object_get(G_OBJECT(m_gst_playbin), "current-audio", &current, NULL);
+		return current;
+	}
 	return m_currentAudioStream;
 }
 
