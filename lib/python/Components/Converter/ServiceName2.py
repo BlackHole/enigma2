@@ -355,7 +355,7 @@ class ServiceName2(Converter):
 
 	def tpFrequency(self, type):  # %F - frequency (dvb-s/s2/c/t) in KHz
 		result = ""
-		if type in ('DVB-S') and self.tpdata.get('frequency', 0) > 0:
+		if type == "DVB-S" and self.tpdata.get('frequency', 0) > 0:
 			result += '%d MHz' % (self.tpdata.get('frequency', 0) / 1000)
 		if type in ('DVB-C', 'DVB-T'):
 			result += '%.3f MHz' % (((self.tpdata.get('frequency', 0) + 500) / 1000) / 1000.0)
@@ -602,7 +602,7 @@ class ServiceName2(Converter):
 		name = ref and (info.getName(ref) or 'N/A') or (info.getName() or 'N/A')
 		if self.ref:
 			name += " (alter)"
-		return name.replace('\xc2\x86', '').replace('\xc2\x87', '')
+		return name.replace('\x86', '').replace('\x87', '')
 
 	def numberText(self, info, ref, refstr):
 		try:

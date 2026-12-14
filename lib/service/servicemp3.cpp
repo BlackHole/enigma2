@@ -32,6 +32,7 @@
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <map>
 #include <vector>
 #include <lib/base/estring.h>
 
@@ -1021,7 +1022,8 @@ GQuark dtsHDProbeQuark()
 enum HDAudioAuxMode
 {
 	hdAuxNone,
-	hdAuxAC3
+	hdAuxAC3,
+	hdAuxEAC3
 };
 
 struct HDAudioAuxState
@@ -1146,7 +1148,10 @@ GstElement *quiesceHDAudioMainSink(GstElement *playbin)
 {
 	GstElement *sink = findHDAudioMainSink(playbin);
 	if (!sink)
+	{
+		eWarning("[eServiceMP3] HD audio AC3: main dvbaudiosink not found");
 		return NULL;
+	}
 
 	gst_element_set_locked_state(sink, TRUE);
 	GstStateChangeReturn set_ret = gst_element_set_state(sink, GST_STATE_NULL);
@@ -1154,6 +1159,8 @@ GstElement *quiesceHDAudioMainSink(GstElement *playbin)
 	gst_element_get_state(sink, &state, &pending, 2 * GST_SECOND);
 	if (set_ret == GST_STATE_CHANGE_FAILURE || state != GST_STATE_NULL)
 	{
+		eWarning("[eServiceMP3] HD audio AC3: main dvbaudiosink did not stop (%s, state %s)",
+			set_ret == GST_STATE_CHANGE_FAILURE ? "failure" : "no failure", gst_element_state_get_name(state));
 		gst_element_set_locked_state(sink, FALSE);
 		gst_element_sync_state_with_parent(sink);
 		gst_object_unref(sink);
@@ -1177,14 +1184,492 @@ void restoreHDAudioMainSink(GstElement *playbin, GstElement *sink, guint flags)
 HDAudioAuxMode hdAudioAuxModeForCodec(const std::string &codec)
 {
 	if (codec.find("TrueHD") != std::string::npos)
-		return eConfigManager::getConfigValue("config.av.truehd_playback") == "ac3" ? hdAuxAC3 : hdAuxNone;
+	{
+		const std::string mode = eConfigManager::getConfigValue("config.av.truehd_playback");
+		if (mode == "eac3")
+			return hdAuxEAC3;
+		return mode == "ac3" ? hdAuxAC3 : hdAuxNone;
+	}
 	if (codec.compare(0, 3, "DTS") == 0)
-		return eConfigManager::getConfigValue("config.av.dts_playback") == "ac3" ? hdAuxAC3 : hdAuxNone;
+	{
+		const std::string mode = eConfigManager::getConfigValue("config.av.dts_playback");
+		if (mode == "eac3")
+			return hdAuxEAC3;
+		return mode == "ac3" ? hdAuxAC3 : hdAuxNone;
+	}
 	return hdAuxNone;
 }
 
-GstBusSyncReply hdAudioAuxBusSync(GstBus *, GstMessage *, gpointer)
+/*
+ * HD audio AC3 inside the playbin audio sink.
+ *
+ * The bin wraps the one dvbaudiosink playbin uses: ghost sink pad ! identity
+ * ! dvbaudiosink. It tells playbin it accepts TrueHD/DTS, so playbin hands
+ * those over undecoded like any other passthrough codec. When the caps of a
+ * TrueHD/DTS track set to "ac3" arrive, the identity's src pad is relinked
+ * through [dcaparse !] avdec ! audioconvert ! audioresample ! capsfilter !
+ * avenc_ac3 ! ac3parse ! capsfilter into the same dvbaudiosink, and back to
+ * the sink directly for any other track. Playbin only ever sees a compressed
+ * track and one sink, so a track switch is its ordinary switch, the same as
+ * between AC3 and E-AC3 (and as exteplayer3 does, decoding and re-encoding
+ * in its own feed to the one audio device).
+ */
+struct HDAudioSinkBin
 {
+	GstElement *entry;
+	GstElement *dvbSink;
+	/* decoder name -> its branch, built with the bin, linked in when wanted */
+	std::map<std::string, std::vector<GstElement *> > branches;
+	std::string decoder;
+	bool truehdAC3;
+	/* re-encoded to Dolby Digital +, not Dolby Digital */
+	bool truehdEAC3;
+	bool dtsAC3;
+	bool dtsEAC3;
+	/* set by hdAudioSinkBinArmSwitchFlush(), taken by the probe */
+	gint switchFlushArmed;
+	gint64 switchFlushNs;
+	gint64 switchFlushTime;
+	gdouble switchFlushRate;
+};
+
+GQuark hdAudioSinkBinQuark()
+{
+	static GQuark quark = g_quark_from_static_string("enigma2-hdaudio-sinkbin");
+	return quark;
+}
+
+void hdAudioSinkBinFree(gpointer data)
+{
+	delete static_cast<HDAudioSinkBin *>(data);
+}
+
+const char *hdAudioSinkBinDecoderFor(const HDAudioSinkBin *state, GstCaps *caps)
+{
+	const GstStructure *s = caps && gst_caps_get_size(caps) ? gst_caps_get_structure(caps, 0) : NULL;
+	if (!s)
+		return NULL;
+	if (state->truehdAC3 && (gst_structure_has_name(s, "audio/x-true-hd") || gst_structure_has_name(s, "audio/xTrueHD")))
+		return "avdec_truehd";
+	if (state->dtsAC3 && (gst_structure_has_name(s, "audio/x-dts") || gst_structure_has_name(s, "audio/dts") ||
+		gst_structure_has_name(s, "audio/x-dtshd") || gst_structure_has_name(s, "audio/dtshd")))
+		return "avdec_dca";
+	return NULL;
+}
+
+/* what the bin accepts: the dvbaudiosink's caps plus the codecs it transcodes */
+GstCaps *hdAudioSinkBinCaps(const HDAudioSinkBin *state, GstCaps *filter)
+{
+	GstPad *dvb_pad = gst_element_get_static_pad(state->dvbSink, "sink");
+	GstCaps *caps = dvb_pad ? gst_pad_query_caps(dvb_pad, NULL) : gst_caps_new_empty();
+	if (dvb_pad)
+		gst_object_unref(dvb_pad);
+	caps = gst_caps_make_writable(caps);
+	if (state->branches.count("avdec_truehd"))
+		caps = gst_caps_merge(caps, gst_caps_from_string("audio/x-true-hd"));
+	if (state->branches.count("avdec_dca"))
+		caps = gst_caps_merge(caps, gst_caps_from_string("audio/x-dts"));
+	if (filter)
+	{
+		GstCaps *filtered = gst_caps_intersect_full(filter, caps, GST_CAPS_INTERSECT_FIRST);
+		gst_caps_unref(caps);
+		caps = filtered;
+	}
+	return caps;
+}
+
+/* [dcaparse !] avdec ! audioconvert ! audioresample ! capsfilter ! avenc_ac3
+ * ! ac3parse ! capsfilter, added to the bin and linked, both ends left open */
+bool hdAudioSinkBinMakeBranch(GstElement *bin, HDAudioSinkBin *state, const char *decoder_name, bool eac3 = false)
+{
+	const char *encoder_name = eac3 ? "avenc_eac3" : "avenc_ac3";
+	std::vector<GstElement *> branch;
+	if (!strcmp(decoder_name, "avdec_dca"))
+	{
+		/* framed DTS for the decoder, if the parser is there */
+		GstElement *parse = gst_element_factory_make("dcaparse", NULL);
+		if (parse)
+			branch.push_back(parse);
+	}
+	/* ac3parse frames E-AC3 as well */
+	const char *names[] = { decoder_name, "audioconvert", "audioresample", "capsfilter", encoder_name, "ac3parse", "capsfilter" };
+	for (const char *name : names)
+	{
+		GstElement *element = gst_element_factory_make(name, NULL);
+		if (!element)
+		{
+			eWarning("[eServiceMP3] HD audio AC3: missing element %s, %s tracks go to dvbaudiosink unconverted", name, decoder_name);
+			for (GstElement *made : branch)
+				gst_object_unref(made);
+			return false;
+		}
+		branch.push_back(element);
+	}
+
+	const guint64 channel_mask = G_GUINT64_CONSTANT(0x003f);
+	GstCaps *raw_caps = gst_caps_new_simple("audio/x-raw",
+		"format", G_TYPE_STRING, "F32LE",
+		"layout", G_TYPE_STRING, "interleaved",
+		"rate", G_TYPE_INT, 48000,
+		"channels", G_TYPE_INT, 6,
+		"channel-mask", GST_TYPE_BITMASK, channel_mask,
+		NULL);
+	GstCaps *out_caps = gst_caps_new_simple(eac3 ? "audio/x-eac3" : "audio/x-ac3",
+		"framed", G_TYPE_BOOLEAN, TRUE,
+		"alignment", G_TYPE_STRING, "frame",
+		"rate", G_TYPE_INT, 48000,
+		"channels", G_TYPE_INT, 6,
+		NULL);
+	const size_t n = branch.size();
+	g_object_set(G_OBJECT(branch[n - 4]), "caps", raw_caps, NULL);
+	g_object_set(G_OBJECT(branch[n - 1]), "caps", out_caps, NULL);
+	gst_caps_unref(raw_caps);
+	gst_caps_unref(out_caps);
+	if (g_object_class_find_property(G_OBJECT_GET_CLASS(branch[n - 3]), "bitrate"))
+		g_object_set(G_OBJECT(branch[n - 3]), "bitrate", eac3 ? 1536000 : 640000, NULL);
+
+	for (GstElement *element : branch)
+		gst_bin_add(GST_BIN(bin), element);
+	bool linked = true;
+	for (size_t k = 0; linked && k + 1 < n; ++k)
+		linked = gst_element_link(branch[k], branch[k + 1]);
+	if (!linked)
+	{
+		eWarning("[eServiceMP3] HD audio AC3: linking the %s ! %s branch failed", decoder_name, encoder_name);
+		for (GstElement *element : branch)
+			gst_bin_remove(GST_BIN(bin), element);
+		return false;
+	}
+	state->branches[decoder_name] = branch;
+	return true;
+}
+
+/* streaming thread: only pads are relinked here, no element is added,
+ * removed or changes state, so this can't race a pipeline state change
+ * (servicemp3 pauses for its flush seek right as the new caps arrive) */
+void hdAudioSinkBinRoute(HDAudioSinkBin *state, const std::string &decoder_name)
+{
+	GstPad *entry_src = gst_element_get_static_pad(state->entry, "src");
+	GstPad *dvb_pad = gst_element_get_static_pad(state->dvbSink, "sink");
+	GstPad *peer = gst_pad_get_peer(entry_src);
+	if (peer)
+	{
+		gst_pad_unlink(entry_src, peer);
+		gst_object_unref(peer);
+	}
+	peer = gst_pad_get_peer(dvb_pad);
+	if (peer)
+	{
+		gst_pad_unlink(peer, dvb_pad);
+		gst_object_unref(peer);
+	}
+
+	GstPad *in = NULL;
+	GstPad *out = NULL;
+	if (!decoder_name.empty())
+	{
+		const std::vector<GstElement *> &branch = state->branches[decoder_name];
+		in = gst_element_get_static_pad(branch.front(), "sink");
+		out = gst_element_get_static_pad(branch.back(), "src");
+		/* drop whatever the branch held from its last use */
+		gst_pad_send_event(in, gst_event_new_flush_start());
+		gst_pad_send_event(in, gst_event_new_flush_stop(FALSE));
+	}
+	if (in && out && gst_pad_link(out, dvb_pad) == GST_PAD_LINK_OK && gst_pad_link(entry_src, in) == GST_PAD_LINK_OK)
+		state->decoder = decoder_name;
+	else
+	{
+		if (in && out)
+		{
+			eWarning("[eServiceMP3] HD audio AC3: linking the %s branch into dvbaudiosink failed", decoder_name.c_str());
+			gst_pad_unlink(out, dvb_pad);
+		}
+		state->decoder.clear();
+		if (gst_pad_link(entry_src, dvb_pad) != GST_PAD_LINK_OK)
+			eWarning("[eServiceMP3] HD audio AC3: relinking dvbaudiosink directly failed");
+	}
+	if (in)
+		gst_object_unref(in);
+	if (out)
+		gst_object_unref(out);
+	gst_object_unref(entry_src);
+	gst_object_unref(dvb_pad);
+}
+
+struct HDAudioSinkBinFlush
+{
+	gdouble rate;
+	gint64 position_ns;
+};
+
+/* GStreamer pool thread, for the same reason as doDeferredFlush() */
+void hdAudioSinkBinDoFlush(GstElement *pipeline, gpointer user_data)
+{
+	HDAudioSinkBinFlush *flush = static_cast<HDAudioSinkBinFlush *>(user_data);
+	if (!gst_element_seek(pipeline, flush->rate, GST_FORMAT_TIME,
+		(GstSeekFlags)(GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_KEY_UNIT),
+		GST_SEEK_TYPE_SET, flush->position_ns,
+		GST_SEEK_TYPE_NONE, GST_CLOCK_TIME_NONE))
+		eDebug("[eServiceMP3] HD audio AC3: second switch flush failed");
+}
+
+/* main thread, right after an audio switch's short flush was queued:
+ * position_ns is where that flush seeks to */
+void hdAudioSinkBinArmSwitchFlush(GstElement *playbin, gint64 position_ns, gdouble rate)
+{
+	GstElement *sink = NULL;
+	g_object_get(G_OBJECT(playbin), "audio-sink", &sink, NULL);
+	if (!sink)
+		return;
+	HDAudioSinkBin *state = static_cast<HDAudioSinkBin *>(g_object_get_qdata(G_OBJECT(sink), hdAudioSinkBinQuark()));
+	if (state)
+	{
+		state->switchFlushNs = position_ns;
+		state->switchFlushTime = g_get_monotonic_time();
+		state->switchFlushRate = rate;
+		g_atomic_int_set(&state->switchFlushArmed, 1);
+	}
+	gst_object_unref(sink);
+}
+
+/*
+ * The new track's caps normally reach the bin before the switch's short
+ * flush is queued, so dvbaudiosink changes over to the new codec and the
+ * flush then restarts it in step with the video. When a switch to a track
+ * that goes to dvbaudiosink directly only reaches the bin after that flush
+ * (once in many switches, about 200 ms late), the Ultimo4K's driver held
+ * playback for about 40 s (confirmed on device), the same wait as a switch
+ * with no flush at all. Flush once more there, at the switch position plus
+ * the time played since.
+ */
+void hdAudioSinkBinFlushAfterLateSwitch(GstElement *bin, HDAudioSinkBin *state)
+{
+	if (!g_atomic_int_compare_and_exchange(&state->switchFlushArmed, 1, 0) || !state->decoder.empty())
+		return;
+	const gint64 elapsed_us = g_get_monotonic_time() - state->switchFlushTime;
+	if (elapsed_us < 0 || elapsed_us > 2 * G_USEC_PER_SEC)
+		return;
+
+	GstElement *pipeline = GST_ELEMENT(gst_object_ref(bin));
+	GstObject *parent;
+	while ((parent = gst_object_get_parent(GST_OBJECT(pipeline))) != NULL)
+	{
+		gst_object_unref(pipeline);
+		pipeline = GST_ELEMENT(parent);
+	}
+	HDAudioSinkBinFlush *flush = g_new(HDAudioSinkBinFlush, 1);
+	flush->rate = state->switchFlushRate;
+	flush->position_ns = state->switchFlushNs + (gint64)(elapsed_us * 1000 * state->switchFlushRate);
+	eDebug("[eServiceMP3] HD audio AC3: track reached the sink %lld ms after the switch flush, flushing again",
+		(long long)(elapsed_us / 1000));
+	gst_element_call_async(pipeline, hdAudioSinkBinDoFlush, flush, (GDestroyNotify)g_free);
+	gst_object_unref(pipeline);
+}
+
+/* streaming thread: the entry identity's sink pad, before the identity sees
+ * the event or query, so the relink is done before the caps go on */
+GstPadProbeReturn hdAudioSinkBinProbe(GstPad *, GstPadProbeInfo *info, gpointer user_data)
+{
+	GstElement *bin = GST_ELEMENT(user_data);
+	HDAudioSinkBin *state = static_cast<HDAudioSinkBin *>(g_object_get_qdata(G_OBJECT(bin), hdAudioSinkBinQuark()));
+	if (!state)
+		return GST_PAD_PROBE_OK;
+
+	if (info->type & GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM)
+	{
+		GstQuery *query = GST_PAD_PROBE_INFO_QUERY(info);
+		if (GST_QUERY_TYPE(query) == GST_QUERY_CAPS)
+		{
+			GstCaps *filter = NULL;
+			gst_query_parse_caps(query, &filter);
+			GstCaps *caps = hdAudioSinkBinCaps(state, filter);
+			gst_query_set_caps_result(query, caps);
+			gst_caps_unref(caps);
+			return GST_PAD_PROBE_HANDLED;
+		}
+		if (GST_QUERY_TYPE(query) == GST_QUERY_ACCEPT_CAPS)
+		{
+			GstCaps *offered = NULL;
+			gst_query_parse_accept_caps(query, &offered);
+			GstCaps *caps = hdAudioSinkBinCaps(state, NULL);
+			gst_query_set_accept_caps_result(query, offered && gst_caps_can_intersect(offered, caps));
+			gst_caps_unref(caps);
+			return GST_PAD_PROBE_HANDLED;
+		}
+		return GST_PAD_PROBE_OK;
+	}
+
+	GstEvent *event = GST_PAD_PROBE_INFO_EVENT(info);
+	if (!event || GST_EVENT_TYPE(event) != GST_EVENT_CAPS)
+		return GST_PAD_PROBE_OK;
+	GstCaps *caps = NULL;
+	gst_event_parse_caps(event, &caps);
+	const char *decoder_name = hdAudioSinkBinDecoderFor(state, caps);
+	const std::string wanted = decoder_name && state->branches.count(decoder_name) ? decoder_name : "";
+	if (wanted == state->decoder)
+		return GST_PAD_PROBE_OK;
+
+	hdAudioSinkBinRoute(state, wanted);
+	if (!state->decoder.empty())
+		eDebug("[eServiceMP3] HD audio AC3: transcoding through %s ! %s", state->decoder.c_str(),
+			(state->truehdEAC3 && state->decoder == "avdec_truehd") ||
+			(state->dtsEAC3 && state->decoder == "avdec_dca") ? "avenc_eac3" : "avenc_ac3");
+	else
+		eDebug("[eServiceMP3] HD audio AC3: track goes to dvbaudiosink directly");
+	hdAudioSinkBinFlushAfterLateSwitch(bin, state);
+	return GST_PAD_PROBE_OK;
+}
+
+bool hdAudioSinkBinCapsAreEAC3(GstCaps *caps)
+{
+	const GstStructure *s = caps && gst_caps_get_size(caps) ? gst_caps_get_structure(caps, 0) : NULL;
+	return s && (gst_structure_has_name(s, "audio/x-eac3") || gst_structure_has_name(s, "audio/eac3"));
+}
+
+/*
+ * streaming thread: dvbaudiosink's sink pad.
+ *
+ * Between two native E-AC3 tracks playbin sends the sink no new caps: the
+ * driver keeps its decoder as it is and the switch flush is all that
+ * happens. A native E-AC3 track and one transcoded to E-AC3 differ in the
+ * details of their caps, so the sink was given new caps and set the driver
+ * up for E-AC3 a second time, and the Ultimo4K's driver then put out
+ * nothing until a track of another codec had been played (confirmed on
+ * device, in both directions, with the driver's own restart and with a
+ * full stop and start alike). The sink only looks at the type, so when
+ * E-AC3 follows E-AC3 keep these caps from it and let the switch be the
+ * same as between two native tracks.
+ */
+GstPadProbeReturn hdAudioSinkBinDvbProbe(GstPad *pad, GstPadProbeInfo *info, gpointer)
+{
+	GstEvent *event = GST_PAD_PROBE_INFO_EVENT(info);
+	if (!event || GST_EVENT_TYPE(event) != GST_EVENT_CAPS)
+		return GST_PAD_PROBE_OK;
+
+	GstCaps *caps = NULL;
+	gst_event_parse_caps(event, &caps);
+	if (!hdAudioSinkBinCapsAreEAC3(caps))
+		return GST_PAD_PROBE_OK;
+	GstCaps *current = gst_pad_get_current_caps(pad);
+	const bool eac3_again = hdAudioSinkBinCapsAreEAC3(current);
+	if (current)
+		gst_caps_unref(current);
+	return eac3_again ? GST_PAD_PROBE_DROP : GST_PAD_PROBE_OK;
+}
+
+/* NULL when neither TrueHD nor DTS is set to transcode or the pieces are missing */
+GstElement *createHDAudioSinkBin()
+{
+	const std::string truehd_mode = eConfigManager::getConfigValue("config.av.truehd_playback");
+	const std::string dts_mode = eConfigManager::getConfigValue("config.av.dts_playback");
+	bool truehd_eac3 = truehd_mode == "eac3";
+	bool dts_eac3 = dts_mode == "eac3";
+	const bool truehd_ac3 = truehd_mode == "ac3" || truehd_eac3;
+	const bool dts_ac3 = dts_mode == "ac3" || dts_eac3;
+	if (!truehd_ac3 && !dts_ac3)
+		return NULL;
+
+	GstElementFactory *encoder = NULL;
+	if (truehd_eac3 || dts_eac3)
+	{
+		/* Dolby Digital + needs ffmpeg built with the eac3 encoder.
+		 * Without it, fall back to Dolby Digital. */
+		encoder = gst_element_factory_find("avenc_eac3");
+		if (encoder)
+			gst_object_unref(encoder);
+		else
+		{
+			eWarning("[eServiceMP3] HD audio AC3: avenc_eac3 missing, transcoding to Dolby Digital instead");
+			truehd_eac3 = dts_eac3 = false;
+		}
+	}
+	if ((truehd_ac3 && !truehd_eac3) || (dts_ac3 && !dts_eac3))
+	{
+		encoder = gst_element_factory_find("avenc_ac3");
+		if (!encoder)
+		{
+			eWarning("[eServiceMP3] HD audio AC3: avenc_ac3 missing (gstreamer1.0-libav), no transcoding");
+			return NULL;
+		}
+		gst_object_unref(encoder);
+	}
+
+	GstElement *bin = gst_bin_new("enigma2_hdaudio_sinkbin");
+	GstElement *entry = gst_element_factory_make("identity", "hdaudio_sinkbin_entry");
+	GstElement *dvb_sink = gst_element_factory_make("dvbaudiosink", NULL);
+	if (!bin || !entry || !dvb_sink)
+	{
+		eWarning("[eServiceMP3] HD audio AC3: creating the audio sink bin failed");
+		if (bin) gst_object_unref(bin);
+		if (entry) gst_object_unref(entry);
+		if (dvb_sink) gst_object_unref(dvb_sink);
+		return NULL;
+	}
+	gst_bin_add_many(GST_BIN(bin), entry, dvb_sink, NULL);
+	GstPad *entry_sink = gst_element_get_static_pad(entry, "sink");
+	if (!gst_element_link(entry, dvb_sink) ||
+		!gst_element_add_pad(bin, gst_ghost_pad_new("sink", entry_sink)))
+	{
+		eWarning("[eServiceMP3] HD audio AC3: setting up the audio sink bin failed");
+		gst_object_unref(entry_sink);
+		gst_object_unref(bin);
+		return NULL;
+	}
+
+	HDAudioSinkBin *state = new HDAudioSinkBin();
+	state->entry = entry;
+	state->dvbSink = dvb_sink;
+	state->truehdAC3 = truehd_ac3;
+	state->truehdEAC3 = truehd_eac3;
+	state->dtsAC3 = dts_ac3;
+	state->dtsEAC3 = dts_eac3;
+	state->switchFlushArmed = 0;
+	if (truehd_ac3)
+		hdAudioSinkBinMakeBranch(bin, state, "avdec_truehd", truehd_eac3);
+	if (dts_ac3)
+		hdAudioSinkBinMakeBranch(bin, state, "avdec_dca", dts_eac3);
+	if (state->branches.empty())
+	{
+		delete state;
+		gst_object_unref(entry_sink);
+		gst_object_unref(bin);
+		return NULL;
+	}
+	g_object_set_qdata_full(G_OBJECT(bin), hdAudioSinkBinQuark(), state, hdAudioSinkBinFree);
+	gst_pad_add_probe(entry_sink,
+		(GstPadProbeType)(GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM | GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM),
+		hdAudioSinkBinProbe, bin, NULL);
+	gst_object_unref(entry_sink);
+	GstPad *dvb_sink_pad = gst_element_get_static_pad(dvb_sink, "sink");
+	if (dvb_sink_pad)
+	{
+		gst_pad_add_probe(dvb_sink_pad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, hdAudioSinkBinDvbProbe, bin, NULL);
+		gst_object_unref(dvb_sink_pad);
+	}
+	eDebug("[eServiceMP3] HD audio AC3: audio sink bin in use (TrueHD %s, DTS %s)",
+		state->branches.count("avdec_truehd") ? (truehd_eac3 ? "eac3" : "ac3") : "native",
+		state->branches.count("avdec_dca") ? (dts_eac3 ? "eac3" : "ac3") : "native");
+	return bin;
+}
+
+GstBusSyncReply hdAudioAuxBusSync(GstBus *, GstMessage *msg, gpointer)
+{
+	/* the messages are dropped, but errors and warnings are the only
+	 * trace of a failing transcode, so log them */
+	if (GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR || GST_MESSAGE_TYPE(msg) == GST_MESSAGE_WARNING)
+	{
+		GError *err = NULL;
+		gchar *debug = NULL;
+		if (GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR)
+			gst_message_parse_error(msg, &err, &debug);
+		else
+			gst_message_parse_warning(msg, &err, &debug);
+		eWarning("[eServiceMP3] HD audio AC3 pipeline %s from %s: %s (%s)",
+			GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR ? "error" : "warning",
+			GST_OBJECT_NAME(GST_MESSAGE_SRC(msg)), err ? err->message : "?", debug ? debug : "");
+		if (err) g_error_free(err);
+		g_free(debug);
+	}
 	return GST_BUS_DROP;
 }
 
@@ -1221,6 +1706,9 @@ void hdAudioAuxPadAdded(GstElement *, GstPad *pad, gpointer user_data)
 	const gchar *name = structure ? gst_structure_get_name(structure) : NULL;
 	if (!name || g_strcmp0(name, "audio/x-raw"))
 	{
+		/* an undecoded pad here means there is no decoder for the track */
+		eWarning("[eServiceMP3] HD audio AC3: decoder pad %s is not raw audio (%s)",
+			GST_PAD_NAME(pad), name ? name : "no caps");
 		if (caps) gst_caps_unref(caps);
 		return;
 	}
@@ -1228,6 +1716,9 @@ void hdAudioAuxPadAdded(GstElement *, GstPad *pad, gpointer user_data)
 	GstElement *queue = gst_bin_get_by_name(GST_BIN(state->pipeline), "hdaudio_aux_queue");
 	GstPad *sink_pad = queue ? gst_element_get_static_pad(queue, "sink") : NULL;
 	const GstPadLinkReturn link_ret = sink_pad ? gst_pad_link(pad, sink_pad) : GST_PAD_LINK_REFUSED;
+	if (link_ret != GST_PAD_LINK_OK)
+		eWarning("[eServiceMP3] HD audio AC3: linking decoder pad %s failed (%s)",
+			GST_PAD_NAME(pad), gst_pad_link_get_name(link_ret));
 	g_mutex_lock(&state->linkMutex);
 	state->linked = link_ret == GST_PAD_LINK_OK;
 	if (state->linked)
@@ -1281,7 +1772,20 @@ bool prepareHDAudioAuxPipeline(GstElement *playbin, const gchar *uri, int audio_
 	GstElement *convert = gst_element_factory_make("audioconvert", "hdaudio_aux_convert");
 	GstElement *resample = gst_element_factory_make("audioresample", "hdaudio_aux_resample");
 	GstElement *raw_capsfilter = gst_element_factory_make("capsfilter", "hdaudio_aux_raw_caps");
-	GstElement *encoder = gst_element_factory_make("avenc_ac3", "hdaudio_aux_encoder");
+	/* Dolby Digital + needs ffmpeg built with the eac3 encoder.  Without
+	 * it, fall back to Dolby Digital rather than to no transcoding at all. */
+	GstElement *encoder = NULL;
+	if (mode == hdAuxEAC3)
+	{
+		encoder = gst_element_factory_make("avenc_eac3", "hdaudio_aux_encoder");
+		if (!encoder)
+		{
+			eWarning("[eServiceMP3] HD audio AC3: avenc_eac3 missing, transcoding to Dolby Digital instead");
+			mode = hdAuxAC3;
+		}
+	}
+	if (!encoder)
+		encoder = gst_element_factory_make("avenc_ac3", "hdaudio_aux_encoder");
 	GstElement *parser = gst_element_factory_make("ac3parse", "hdaudio_aux_parser");
 	GstElement *out_capsfilter = gst_element_factory_make("capsfilter", "hdaudio_aux_output_caps");
 	GstElement *dvb_sink = gst_element_factory_make("dvbaudiosink", "enigma2_hdaudio_aux_dvb_sink");
@@ -1289,6 +1793,11 @@ bool prepareHDAudioAuxPipeline(GstElement *playbin, const gchar *uri, int audio_
 	if (!pipeline || !decode || !queue || !convert || !resample || !raw_capsfilter ||
 		!encoder || !parser || !out_capsfilter || !dvb_sink)
 	{
+		eWarning("[eServiceMP3] HD audio AC3: missing element(s):%s%s%s%s%s%s%s%s%s",
+			!pipeline ? " pipeline" : "", !decode ? " uridecodebin3" : "", !queue ? " queue" : "",
+			!convert ? " audioconvert" : "", !resample ? " audioresample" : "",
+			!raw_capsfilter || !out_capsfilter ? " capsfilter" : "", !encoder ? " avenc_ac3" : "",
+			!parser ? " ac3parse" : "", !dvb_sink ? " dvbaudiosink" : "");
 		if (pipeline) gst_object_unref(pipeline);
 		if (decode) gst_object_unref(decode);
 		if (queue) gst_object_unref(queue);
@@ -1310,7 +1819,7 @@ bool prepareHDAudioAuxPipeline(GstElement *playbin, const gchar *uri, int audio_
 		"channels", G_TYPE_INT, 6,
 		"channel-mask", GST_TYPE_BITMASK, channel_mask,
 		NULL);
-	GstCaps *out_caps = gst_caps_new_simple("audio/x-ac3",
+	GstCaps *out_caps = gst_caps_new_simple(mode == hdAuxEAC3 ? "audio/x-eac3" : "audio/x-ac3",
 		"framed", G_TYPE_BOOLEAN, TRUE,
 		"alignment", G_TYPE_STRING, "frame",
 		"rate", G_TYPE_INT, 48000,
@@ -1318,6 +1827,7 @@ bool prepareHDAudioAuxPipeline(GstElement *playbin, const gchar *uri, int audio_
 		NULL);
 	if (!raw_caps || !out_caps)
 	{
+		eWarning("[eServiceMP3] HD audio AC3: creating the caps failed");
 		if (raw_caps) gst_caps_unref(raw_caps);
 		if (out_caps) gst_caps_unref(out_caps);
 		gst_object_unref(pipeline);
@@ -1334,6 +1844,7 @@ bool prepareHDAudioAuxPipeline(GstElement *playbin, const gchar *uri, int audio_
 	if (dvb_pad) gst_object_unref(dvb_pad);
 	if (!accepted_output)
 	{
+		eWarning("[eServiceMP3] HD audio AC3: dvbaudiosink does not accept framed AC3 48 kHz 6 ch");
 		gst_caps_unref(raw_caps); gst_caps_unref(out_caps);
 		gst_object_unref(pipeline);
 		gst_object_unref(decode); gst_object_unref(queue); gst_object_unref(convert);
@@ -1347,7 +1858,7 @@ bool prepareHDAudioAuxPipeline(GstElement *playbin, const gchar *uri, int audio_
 	gst_caps_unref(raw_caps);
 	gst_caps_unref(out_caps);
 	if (g_object_class_find_property(G_OBJECT_GET_CLASS(encoder), "bitrate"))
-		g_object_set(G_OBJECT(encoder), "bitrate", 640000, NULL);
+		g_object_set(G_OBJECT(encoder), "bitrate", mode == hdAuxEAC3 ? 1536000 : 640000, NULL);
 	g_object_set(G_OBJECT(decode), "uri", uri, NULL);
 	(void)source_channels;
 	(void)position_ns;
@@ -1370,6 +1881,7 @@ bool prepareHDAudioAuxPipeline(GstElement *playbin, const gchar *uri, int audio_
 	if (!gst_element_link_many(queue, convert, resample, raw_capsfilter,
 		encoder, parser, out_capsfilter, dvb_sink, NULL))
 	{
+		eWarning("[eServiceMP3] HD audio AC3: linking queue ! audioconvert ! audioresample ! capsfilter ! avenc_ac3 ! ac3parse ! capsfilter ! dvbaudiosink failed");
 		gst_object_unref(pipeline);
 		if (state->mainAudioSink) gst_object_unref(state->mainAudioSink);
 		g_cond_clear(&state->linkCond);
@@ -1388,11 +1900,15 @@ bool prepareHDAudioAuxPipeline(GstElement *playbin, const gchar *uri, int audio_
 	g_object_set_qdata(G_OBJECT(playbin), hdAudioAuxStateQuark(), state);
 	if (gst_element_set_state(pipeline, GST_STATE_PAUSED) == GST_STATE_CHANGE_FAILURE)
 	{
+		eWarning("[eServiceMP3] HD audio AC3: pipeline refused PAUSED");
 		stopHDAudioAuxPipeline(playbin, false);
 		return false;
 	}
 	GstState aux_state = GST_STATE_NULL, aux_pending = GST_STATE_VOID_PENDING;
 	gst_element_get_state(pipeline, &aux_state, &aux_pending, 2 * GST_SECOND);
+	if (aux_state != GST_STATE_PAUSED)
+		eWarning("[eServiceMP3] HD audio AC3: pipeline not PAUSED after 2 s (state %s, pending %s)",
+			gst_element_state_get_name(aux_state), gst_element_state_get_name(aux_pending));
 	gst_element_set_locked_state(dvb_sink, TRUE);
 	return true;
 }
@@ -1412,7 +1928,10 @@ bool seekHDAudioAuxThenResetSink(GstElement *playbin, gint64 position_ns)
 
 	if (!gst_element_seek_simple(state->pipeline, GST_FORMAT_TIME,
 		(GstSeekFlags)(GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_KEY_UNIT), position_ns))
+	{
+		eWarning("[eServiceMP3] HD audio AC3: seek to %" G_GINT64_FORMAT " ms failed", position_ns / GST_MSECOND);
 		return false;
+	}
 
 	gst_element_set_locked_state(state->dvbSink, TRUE);
 	GstStateChangeReturn null_ret = gst_element_set_state(state->dvbSink, GST_STATE_NULL);
@@ -1420,13 +1939,20 @@ bool seekHDAudioAuxThenResetSink(GstElement *playbin, gint64 position_ns)
 	gst_element_get_state(state->dvbSink, &sink_state, &sink_pending, 250 * GST_MSECOND);
 	if (null_ret == GST_STATE_CHANGE_FAILURE || sink_state != GST_STATE_NULL)
 	{
+		eWarning("[eServiceMP3] HD audio AC3: dvbaudiosink did not reset after the seek (state %s)",
+			gst_element_state_get_name(sink_state));
 		gst_element_set_locked_state(state->dvbSink, FALSE);
 		gst_element_sync_state_with_parent(state->dvbSink);
 		return false;
 	}
 
 	gst_element_set_locked_state(state->dvbSink, FALSE);
-	return gst_element_sync_state_with_parent(state->dvbSink);
+	if (!gst_element_sync_state_with_parent(state->dvbSink))
+	{
+		eWarning("[eServiceMP3] HD audio AC3: dvbaudiosink did not restart after the seek");
+		return false;
+	}
+	return true;
 }
 
 bool positionHDAudioAuxAfterStart(GstElement *playbin, gint64 position_ns)
@@ -1435,22 +1961,33 @@ bool positionHDAudioAuxAfterStart(GstElement *playbin, gint64 position_ns)
 	if (!state)
 		return false;
 
+	const gint64 wait_start = g_get_monotonic_time();
 	g_mutex_lock(&state->linkMutex);
 	if (!state->linked)
 	{
-		const gint64 until = g_get_monotonic_time() + G_TIME_SPAN_SECOND;
+		const gint64 until = wait_start + G_TIME_SPAN_SECOND;
 		while (!state->linked && g_cond_wait_until(&state->linkCond, &state->linkMutex, until))
 			;
 	}
 	const bool linked = state->linked;
 	g_mutex_unlock(&state->linkMutex);
 	if (!linked)
+	{
+		eWarning("[eServiceMP3] HD audio AC3: no decoded audio within 1 s");
 		return false;
+	}
+	eDebug("[eServiceMP3] HD audio AC3: decoded audio linked after %" G_GINT64_FORMAT " ms",
+		(g_get_monotonic_time() - wait_start) / 1000);
 
 	if (position_ns < 500 * GST_MSECOND)
 	{
 		gst_element_set_locked_state(state->dvbSink, FALSE);
-		return gst_element_sync_state_with_parent(state->dvbSink);
+		if (!gst_element_sync_state_with_parent(state->dvbSink))
+		{
+			eWarning("[eServiceMP3] HD audio AC3: dvbaudiosink did not start");
+			return false;
+		}
+		return true;
 	}
 	return seekHDAudioAuxThenResetSink(playbin, position_ns);
 }
@@ -1635,6 +2172,17 @@ RESULT eMP3ServiceOfflineOperations::getListOfFilenames(std::list<std::string> &
 {
 	res.clear();
 	res.push_back(m_ref.path);
+	/* side files enigma2 creates for media files, so deleting a file does not leave them behind */
+	std::string cuts = m_ref.path + ".cuts";
+	if (::access(cuts.c_str(), F_OK) == 0)
+		res.push_back(cuts);
+	size_t pos = m_ref.path.rfind('.');
+	if (pos != std::string::npos && m_ref.path.find('/', pos) == std::string::npos)
+	{
+		std::string eit = m_ref.path.substr(0, pos) + ".eit";
+		if (::access(eit.c_str(), F_OK) == 0)
+			res.push_back(eit);
+	}
 	return 0;
 }
 
@@ -1977,6 +2525,8 @@ eServiceMP3::eServiceMP3(eServiceReference ref):
 	m_buffer_size = 5 * 1024 * 1024;
 	m_ignore_buffering_messages = 0;
 	m_is_live = false;
+	m_watch_recording = false;
+	m_recording_appsrc = NULL;
 	m_pip_decoder = -1;
 	m_pip_applied = false;
 	m_use_prefillbuffer = false;
@@ -1991,6 +2541,7 @@ eServiceMP3::eServiceMP3(eServiceReference ref):
 	m_last_seek_pos = 0; /* CVR last seek position */
 	m_pending_start_position = -1;
 	m_start_events_deferred = false;
+	m_hdaudio_sinkbin = false;
 	m_useragent = "Mozilla/5.0 (Windows NT 6.1) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/60.0.3112.113 Safari/537.36";
 	m_extra_headers = "";
 	m_download_buffer_path = "";
@@ -2013,7 +2564,7 @@ eServiceMP3::eServiceMP3(eServiceReference ref):
 		std::vector<eIPTVDBItem> &iptv_services = eDVBDB::getInstance()->iptv_services;
 		for(std::vector<eIPTVDBItem>::iterator it = iptv_services.begin(); it != iptv_services.end(); ++it)
 		{
-			if (sref.find(it->s_ref) != std::string::npos)
+			if (!it->s_ref.empty() && sref.find(it->s_ref) != std::string::npos)
 			{
 				m_currentAudioStream = it->ampeg_pid;
 				m_currentSubtitleStream = it->subtitle_pid;
@@ -2338,6 +2889,24 @@ eServiceMP3::eServiceMP3(eServiceReference ref):
 	else
 		uri = g_filename_to_uri(filename, NULL, NULL);
 
+	if (m_sourceinfo.is_streaming && eConfigManager::getConfigBoolValue("config.recording.iptv_single_connection", false))
+	{
+		if (eServiceMP3Record::isRecording(m_ref.path))
+		{
+				/* the recording has the connection: its data comes in through an appsrc, see playbinNotifySource() */
+			g_free(uri);
+			uri = g_strdup("appsrc://");
+			m_watch_recording = true;
+				/* the recording delivers the stream itself, not the playlist */
+			m_sourceinfo.is_hls = FALSE;
+			m_sourceinfo.is_dash = FALSE;
+			eDebug("[eServiceMP3] %s is being recorded, playing through its connection", m_ref.path.c_str());
+		}
+		else
+				/* a recording of this url that has just stopped must close its connection first */
+			eServiceMP3Record::waitForStop(m_ref.path, 1000);
+	}
+
 	eDebug("[eServiceMP3] playbin uri=%s", uri);
 	if (suburi != NULL)
 		eDebug("[eServiceMP3] playbin suburi=%s", suburi);
@@ -2378,6 +2947,15 @@ eServiceMP3::eServiceMP3(eServiceReference ref):
 		}
 		g_object_set (G_OBJECT (m_gst_playbin), "flags", flags, NULL);
 		g_object_set (G_OBJECT (m_gst_playbin), "uri", uri, NULL);
+		/* TrueHD/DTS to AC3 inside the audio sink, see createHDAudioSinkBin().
+		 * Streams too: selectAudioStream() keeps its own DASH and live
+		 * branches, so only seekable streams take the bin's short flush. */
+		GstElement *hdaudio_sink = createHDAudioSinkBin();
+		if (hdaudio_sink)
+		{
+			g_object_set(G_OBJECT(m_gst_playbin), "audio-sink", hdaudio_sink, NULL);
+			m_hdaudio_sinkbin = true;
+		}
 		GstElement *subsink = gst_element_factory_make("subsink", "subtitle_sink");
 		if (!subsink)
 			eDebug("[eServiceMP3] sorry, can't play: missing gst-plugin-subsink");
@@ -2566,9 +3144,13 @@ void eServiceMP3::setCacheEntry(bool isAudio, int pid)
 {
 	bool hasFoundItem = false;
 
+	/* the first audio track is the default, store it as "auto" (-1) */
+	if (isAudio && pid == 0)
+		pid = -1;
+
 	std::vector<eIPTVDBItem> &iptv_services = eDVBDB::getInstance()->iptv_services;
 	for(std::vector<eIPTVDBItem>::iterator it = iptv_services.begin(); it != iptv_services.end(); ++it) {
-		if (m_ref.toString().find(it->s_ref) != std::string::npos) {
+		if (!it->s_ref.empty() && m_ref.toString().find(it->s_ref) != std::string::npos) {
 			hasFoundItem = true;
 			if (isAudio) {
 				it->ampeg_pid = pid;
@@ -2580,7 +3162,9 @@ void eServiceMP3::setCacheEntry(bool isAudio, int pid)
 			break;
 		}
 	}
-	if (!hasFoundItem) {
+	/* nothing to remember for "auto"/off when there is no entry yet; entries that
+	 * went back to all-default are pruned by eDVBDB::saveIptvServicelist() */
+	if (!hasFoundItem && pid >= 0) {
 		eIPTVDBItem item(m_sourceinfo.is_streaming ? m_ref.toReferenceString() : m_ref.toString(), isAudio ? pid : -1, -1, -1, -1, -1, -1, -1, isAudio ? -1 : pid, -1);
 		iptv_services.push_back(item);
 	}
@@ -2996,6 +3580,12 @@ void eServiceMP3::disconnectAsyncSignalHandlers()
 
 RESULT eServiceMP3::stop()
 {
+	if (m_recording_appsrc)
+	{
+		eServiceMP3Record::detachPlayer(m_recording_appsrc);
+		gst_object_unref(m_recording_appsrc);
+		m_recording_appsrc = NULL;
+	}
 	m_passthrough_fix_timer->stop();
 	m_dash_recover_timer->stop();
 	/* A switch still waiting on the pipeline to settle - a fresh pipeline
@@ -3265,8 +3855,9 @@ RESULT eServiceMP3::trickSeek(gdouble ratio)
 		/*
 		 * We know that filesrc and souphttpsrc will not timeout after long pause
 		 * If there are other sources which will not timeout, add them here
+		 * appsrc: playback of a recording's connection, see playbinNotifySource()
 		*/
-		if (!strcmp(name, "filesrc") || !strcmp(name, "souphttpsrc"))
+		if (!strcmp(name, "filesrc") || !strcmp(name, "souphttpsrc") || !strcmp(name, "appsrc"))
 		{
 			GstStateChangeReturn ret;
 			/* make sure that last state change was successfull */
@@ -4518,7 +5109,18 @@ int eServiceMP3::getNumberOfTracks()
 int eServiceMP3::getCurrentTrack()
 {
 	if (m_currentAudioStream == -1)
-		g_object_get (G_OBJECT (m_gst_playbin), "current-audio", &m_currentAudioStream, NULL);
+	{
+		/* Report playbin's default track, but do not store it: m_currentAudioStream
+		 * stays -1 until a track is really selected, so the automatic language
+		 * selection still runs when the pipeline reaches PLAYING. Skins (the audio
+		 * codec/channel icons of ServiceInfoBar, the ServiceInfo converter) ask for
+		 * the current track on evUpdatedInfo while the tracks are being listed,
+		 * before that; storing the default there always played the first track. */
+		int current = -1;
+		if (m_gst_playbin)
+			g_object_get(G_OBJECT(m_gst_playbin), "current-audio", &current, NULL);
+		return current;
+	}
 	return m_currentAudioStream;
 }
 
@@ -4630,12 +5232,12 @@ void doDeferredFlush(GstElement *pipeline, gpointer user_data)
 } // namespace
 
 /* See flushNearCurrentPosition()'s own header comment in the .h. */
-bool eServiceMP3::flushNearCurrentPosition()
+bool eServiceMP3::flushNearCurrentPosition(pts_t at)
 {
 	if (!m_gst_playbin)
 		return false;
-	pts_t ppos = 0;
-	if (getRawPlayPosition(ppos) < 0)
+	pts_t ppos = at;
+	if (ppos < 0 && getRawPlayPosition(ppos) < 0)
 		return false;
 	ppos -= 90; /* seek back ~1ms - enough to force a genuine reposition
 	             * (and so a real re-read/re-emit at this point) without
@@ -4846,10 +5448,11 @@ int eServiceMP3::selectAudioStream(int i, bool skipAudioFix)
 	if (!skipAudioFix)
 		m_audio_switch_deferred = -1;
 
-	const HDAudioAuxMode aux_mode = !m_sourceinfo.is_streaming ?
+	/* the audio sink bin transcodes by itself, the separate pipeline stays off */
+	const HDAudioAuxMode aux_mode = !m_sourceinfo.is_streaming && !m_hdaudio_sinkbin ?
 		hdAudioAuxModeForCodec(m_audioStreams[i].codec) : hdAuxNone;
 	HDAudioAuxState *active_aux = getHDAudioAuxState(m_gst_playbin);
-	const bool native_eac3_to_aux = !active_aux && aux_mode == hdAuxAC3 &&
+	const bool native_eac3_to_aux = !active_aux && aux_mode != hdAuxNone &&
 		m_currentAudioStream >= 0 && m_currentAudioStream < (int)m_audioStreams.size() &&
 		m_audioStreams[m_currentAudioStream].type == atEAC3;
 
@@ -4901,8 +5504,10 @@ int eServiceMP3::selectAudioStream(int i, bool skipAudioFix)
 		if (aux_mode != hdAuxNone)
 		{
 			bool prepared = false;
+			eDebug("[eServiceMP3] HD audio AC3: transcoding audio stream %d (%s)", i, m_audioStreams[i].codec.c_str());
 			if (!main_audio_sink)
 			{
+				eWarning("[eServiceMP3] HD audio AC3: no main audio sink to hand over, keeping the original audio");
 				setHDAudioAuxRetryBlocked(m_gst_playbin, true);
 				g_object_set(G_OBJECT(m_gst_playbin), "flags", restore_flags, NULL);
 				if (resume_main)
@@ -4923,6 +5528,7 @@ int eServiceMP3::selectAudioStream(int i, bool skipAudioFix)
 
 				if (!prepared)
 				{
+					eWarning("[eServiceMP3] HD audio AC3: setting up the transcode failed, keeping the original audio");
 					setHDAudioAuxRetryBlocked(m_gst_playbin, true);
 					restoreHDAudioMainSink(m_gst_playbin, main_audio_sink, restore_flags);
 					if (resume_main)
@@ -4933,6 +5539,7 @@ int eServiceMP3::selectAudioStream(int i, bool skipAudioFix)
 					setHDAudioAuxState(m_gst_playbin, GST_STATE_PLAYING);
 					if (!positionHDAudioAuxAfterStart(m_gst_playbin, position_ns))
 					{
+						eWarning("[eServiceMP3] HD audio AC3: starting the transcode failed, keeping the original audio");
 						setHDAudioAuxRetryBlocked(m_gst_playbin, true);
 						stopHDAudioAuxPipeline(m_gst_playbin, true);
 						prepared = false;
@@ -5011,6 +5618,14 @@ int eServiceMP3::selectAudioStream(int i, bool skipAudioFix)
 		}
 		setHDAudioAuxReconfiguring(m_gst_playbin, false);
 	}
+
+	/* Taken before the switch: once the selector has switched, the audio
+	 * sink reports the new track's queued timestamps, which on the H17
+	 * Twin ran about 20 s ahead after a switch to E-AC3 (confirmed on
+	 * device), and a flush at that position jumped playback forward. */
+	pts_t switch_pos = -1;
+	if (m_hdaudio_sinkbin && isActualAudioSwitch && !skipAudioFix && getRawPlayPosition(switch_pos) < 0)
+		switch_pos = -1;
 
 	int current_audio;
 	g_object_set (G_OBJECT (m_gst_playbin), "current-audio", i, NULL);
@@ -5091,6 +5706,23 @@ int eServiceMP3::selectAudioStream(int i, bool skipAudioFix)
 						m_state = stIdle;
 						start();
 					}
+					return 0;
+				}
+				/* With the audio sink bin, flush without the pause: dvbaudiosink
+				 * runs with async preroll off, and on the H17 Twin the paused
+				 * flush seek after a TrueHD/E-AC3 switch confirmed on device
+				 * never prerolled again. With no flush at all the new track's
+				 * queued audio starts well ahead of the video (about a minute,
+				 * confirmed on device) and the driver's AV sync holds playback
+				 * until the clock catches up. A short flushing seek while still
+				 * playing drops that queue, as exteplayer3 does on a switch. */
+				if (m_hdaudio_sinkbin)
+				{
+					eDebug("[eServiceMP3] HD audio AC3: audio switch with short flush (audio sink bin)");
+					if (!flushNearCurrentPosition(switch_pos))
+						eDebug("[eServiceMP3] HD audio AC3: no position, switch without flush");
+					else if (switch_pos >= 0)
+						hdAudioSinkBinArmSwitchFlush(m_gst_playbin, switch_pos * 11111LL, m_currentTrickRatio);
 					return 0;
 				}
 				beginAudioSwitchPauseFlush();
@@ -5378,7 +6010,7 @@ void eServiceMP3::gstBusCall(GstMessage *msg)
 								int x = 1;
 								for (std::vector<std::string>::iterator it = autoaudio_languages.begin(); x < autoaudio_level && it != autoaudio_languages.end(); x++, it++)
 								{
-									if ((*it).find(m_audioStreams[i].language_code) != std::string::npos)
+									if (autoLanguageMatch(*it, m_audioStreams[i].language_code))
 									{
 										autoaudio = i;
 										autoaudio_level = x;
@@ -6424,6 +7056,31 @@ void eServiceMP3::playbinNotifySource(GObject *object, GParamSpec *unused, gpoin
 	GstElement *source = NULL;
 	eServiceMP3 *_this = (eServiceMP3*)user_data;
 	g_object_get(object, "source", &source, NULL);
+	if (source && _this->m_watch_recording)
+	{
+		GstElementFactory *factory = gst_element_get_factory(source);
+		if (factory && !strcmp(gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)), "appsrc"))
+		{
+				/* the recording pushes the stream into it as it arrives, see eServiceMP3Record::handleRecordProbe().
+				 * Left a normal (not live) source, so playback behaves as it does with souphttpsrc. */
+			if (_this->m_recording_appsrc)
+			{
+				eServiceMP3Record::detachPlayer(_this->m_recording_appsrc);
+				gst_object_unref(_this->m_recording_appsrc);
+				_this->m_recording_appsrc = NULL;
+			}
+			if (eServiceMP3Record::attachPlayer(_this->m_ref.path, source))
+				_this->m_recording_appsrc = GST_ELEMENT(gst_object_ref(source));
+			else
+			{
+				eDebug("[eServiceMP3] the recording of %s has stopped", _this->m_ref.path.c_str());
+				GstFlowReturn ret;
+				g_signal_emit_by_name(source, "end-of-stream", &ret);
+			}
+		}
+		gst_object_unref(source);
+		return;
+	}
 	if (source)
 	{
 		if (g_object_class_find_property(G_OBJECT_GET_CLASS(source), "timeout") != 0)
@@ -6854,6 +7511,9 @@ void eServiceMP3::pullSubtitle(GstBuffer *buffer)
 
 void eServiceMP3::newDVBSubtitlePage(const eDVBSubtitlePage &p)
 {
+		/* a remembered subtitle track is selected before enableSubtitles() gives us the window */
+	if (!m_subtitle_widget)
+		return;
 	m_dvb_subtitle_pages.push_back(p);
 	pushDVBSubtitles();
 }
@@ -6861,6 +7521,9 @@ void eServiceMP3::newDVBSubtitlePage(const eDVBSubtitlePage &p)
 void eServiceMP3::pushDVBSubtitles()
 {
 	pts_t running_pts = 0, decoder_ms;
+
+	if (!m_subtitle_widget)
+		return;
 
 	/* show_time comes from raw GStreamer buffer PTS (see pullSubtitle()), so
 	 * this must be compared against the same raw domain, not the
@@ -7142,7 +7805,7 @@ RESULT eServiceMP3::getCachedSubtitle(struct SubtitleTrack &track)
 				int x = 1;
 				for (std::vector<std::string>::iterator it2 = autosub_languages.begin(); x < autosub_level && it2 != autosub_languages.end(); x++, it2++)
 				{
-					if ((*it2).find(m_subtitleStreams[i].language_code) != std::string::npos)
+					if (autoLanguageMatch(*it2, m_subtitleStreams[i].language_code))
 					{
 						autosub_level = x;
 						m_cachedSubtitleStream = i;

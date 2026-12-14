@@ -25,9 +25,9 @@ def initMultiboot():
 	SystemInfo["MBbootdevice"] = ""
 	SystemInfo["canchkroot"] = (UBIMB or fileExists("/dev/block/by-name/others")) and not SystemInfo["HasChkrootMultiboot"] and not fileExists("/etc/.disableChkroot")
 	SystemInfo["HasHiSi"] = pathExists("/proc/hisi") and BOXTYPE not in ("vipertwin", "viper4kv20", "viper4kv40", "sfx6008", "sfx6018")  # This needs to be for later checks
+	SystemInfo["CanKexecVu"] = MODEL in ("vusolo4k", "vuduo4k", "vuduo4kse", "vuultimo4k", "vuuno4k", "vuuno4kse", "vuzero4k") and not SystemInfo["HasKexecMultiboot"]  # multiboot not in use
 	SystemInfo["canMultiBoot"] = getMultibootslots()
 	SystemInfo["canBackupEMC"] = MODEL in ("hd51", "h7") and ("disk.img", "%s" % SystemInfo["MBbootdevice"]) or MODEL in ("osmio4k", "osmio4kplus", "osmini4k") and ("emmc.img", "%s" % SystemInfo["MBbootdevice"]) or SystemInfo["HasHiSi"] and ("usb_update.bin", "none")
-	SystemInfo["CanKexecVu"] = MODEL in ("vusolo4k", "vuduo4k", "vuduo4kse", "vuultimo4k", "vuuno4k", "vuuno4kse", "vuzero4k") and not SystemInfo["HasKexecMultiboot"]  # Was in SystemInfo.py. Seems to be unsed.
 
 
 def getMultibootslots():
@@ -38,6 +38,8 @@ def getMultibootslots():
 	SystemInfo["BootDevice"] = ""
 	UUID = ""
 	UUIDnum = 0
+	if SystemInfo["CanKexecVu"]:
+		return bootslots
 	tmpdir = tempfile.mkdtemp(prefix="getMultibootslots")
 	print(f"[multiboot][getMultibootslots]root:{MTDROOTFS} UBIMB:{UBIMB} CHKROOTMB:{CHKROOTMB}")
 	cachedDevice = fileReadLine(MBBOOTDEVICE_CACHE)
@@ -77,7 +79,7 @@ def getMultibootslots():
 		# print(f"[multiboot][getMultibootslots]1 bootargs?: {path.exists('/sys/firmware/devicetree/base/chosen/bootargs')}")
 		SystemInfo["MBbootdevice"] = resolveDevice(device)  # used in SystemInfo
 		SystemInfo["BootDevice"] = SystemInfo["MBbootdevice"].rsplit("/", 1)[1]  # used by About
-		if device and cachedDevice and device != cachedDevice:  # only write when changed, to avoid a flash write on every boot
+		if device != cachedDevice:  # only write when changed, to avoid a flash write on every boot
 			saveBootDevice(device)  # the (unresolved) MbootList entry that matched, cached by saveBootDevice
 		print(f"[Multiboot][[getMultibootslots]2 *** Bootdevice found: {SystemInfo['BootDevice']} CHKROOTMB:{CHKROOTMB} MBbootdevice:{SystemInfo['MBbootdevice']} device:{device}")
 		if path.exists("/sys/firmware/devicetree/base/chosen/bootargs") or CHKROOTMB:  # check validity for multiboot

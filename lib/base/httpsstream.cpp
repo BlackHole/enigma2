@@ -1,4 +1,6 @@
+#include <cerrno>
 #include <cstdio>
+#include <ctime>
 
 #include <lib/base/httpsstream.h>
 #include <lib/base/eerror.h>
@@ -20,6 +22,10 @@ eHttpsStream::eHttpsStream()
 	tmpBufSize = 32;
 	tmpBuf = (char*)malloc(tmpBufSize);
 	isStreamRelay = false;
+	reconnecting = false;
+	threadAbort = false;
+	ringEof = false;
+	contentLength = -1;
 	if (eConfigManager::getConfigBoolValue("config.usage.remote_fallback_enabled", false))
 		startDelay = 500000;
 	else
@@ -34,9 +40,9 @@ eHttpsStream::eHttpsStream()
 
 eHttpsStream::~eHttpsStream()
 {
+	threadAbort = true;
 	if (!isStreamRelay)
 	{
-		threadAbort = true;
 		pthread_cond_broadcast(&ringNotFull);
 		pthread_cond_broadcast(&ringNotEmpty);
 	}
@@ -72,8 +78,11 @@ int eHttpsStream::openUrl(const std::string &url, std::string &newurl)
 	const char *errstr = NULL;
 
 	close();
+	isChunked = false;
+	currentChunkSize = 0;
+	contentLength = -1;
 
-	std::string user_agent = "HbbTV/1.1.1 (+PVR+RTSP+DL; Sonic; TV44; 1.32.455; 2.002) Bee/3.5";
+	std::string user_agent ="HbbTV/1.1.1 (+PVR+RTSP+DL; Sonic; TV44; 1.32.455; 2.002) Bee/3.5";
 	std::string extra_headers = "";
 	size_t pos = uri.find('#');
 	if (pos != std::string::npos)
@@ -123,7 +132,7 @@ int eHttpsStream::openUrl(const std::string &url, std::string &newurl)
 	}
 	else
 	{
-		port = 80;
+		port = 443;
 	}
 
 	ctx = initCTX();
@@ -279,6 +288,11 @@ int eHttpsStream::openUrl(const std::string &url, std::string &newurl)
 				continue;
 			}
 		}
+		{
+			long long cl;
+			if (statuscode == 200 && sscanf(linebuf, "Content-Length: %lld", &cl) == 1)
+				contentLength = cl;
+		}
 		if (playlist && !strncasecmp(linebuf, "https://", 8))
 		{
 			newurl = linebuf;
@@ -329,35 +343,31 @@ int eHttpsStream::open(const char *url)
 	return 0;
 }
 
-void eHttpsStream::thread()
+/* connect (with retries and redirect/playlist following); true when a stream is ready to be read */
+bool eHttpsStream::connectStream()
 {
-	hasStarted();
-	usleep(startDelay); // wait up to half a second
 	std::string currenturl, newurl;
 	currenturl = streamUrl;
 	for (unsigned int i = 0; i < 5; i++)
 	{
-		if (openUrl(currenturl, newurl) < 0)
+		int ret = openUrl(currenturl, newurl);
+		for (int retry = 0; ret < 0 && retry < 5 && !threadAbort; retry++)
+		{
+			eDebug("[eHttpsStream] connect failed, retry %d", retry + 1);
+			usleep(1000000);
+			if (threadAbort)
+				break;
+			ret = openUrl(currenturl, newurl);
+		}
+		if (ret < 0)
 		{
 			eDebug("[eHttpsStream] Thread end NO connection");
-			connectionStatus = FAILED;
-			if (!isStreamRelay)
-			{
-				pthread_mutex_lock(&ringMutex);
-				ringEof = true;
-				pthread_cond_broadcast(&ringNotEmpty);
-				pthread_mutex_unlock(&ringMutex);
-			}
-			return;
+			return false;
 		}
 		if (newurl == "")
 		{
-			/* connection established — start filling the ring buffer */
-			eDebug("[eHttpsStream] Thread - connection established, filling buffer - ring buffer if not stream relay");
-			connectionStatus = CONNECTED;
-			if (!isStreamRelay)
-				fillRingBuffer();
-			return;
+			eDebug("[eHttpsStream] Thread - connection established");
+			return true;
 		}
 		/* follow redirect / playlist */
 		close();
@@ -366,7 +376,53 @@ void eHttpsStream::thread()
 	}
 	/* too many redirect / playlist levels */
 	eDebug("[eHttpsStream] thread end NO connection");
-	connectionStatus = FAILED;
+	return false;
+}
+
+void eHttpsStream::thread()
+{
+	hasStarted();
+	usleep(startDelay); // wait up to half a second
+
+	int failedReconnects = 0;
+	bool firstConnect = true;
+	while (true)
+	{
+		if (!connectStream())
+		{
+			if (firstConnect)
+				connectionStatus = FAILED;
+			break;
+		}
+		connectionStatus = CONNECTED;
+		reconnecting = false;
+		firstConnect = false;
+		if (isStreamRelay)
+			return;
+
+		eDebug("[eHttpsStream] filling buffer");
+		size_t received = 0;
+		bool lost = fillRingBuffer(received);
+		if (!lost || threadAbort)
+			break;
+		/* a known length means a finite file: a close is its real end */
+		if (contentLength >= 0)
+			break;
+		if (received > 0)
+			failedReconnects = 0;
+		else if (++failedReconnects >= 5)
+			break;
+
+		eDebug("[eHttpsStream] connection lost, reconnecting");
+		reconnecting = true;
+		close();
+		for (int i = 0; i < 10 && !threadAbort; i++)
+			usleep(100000);
+		if (threadAbort)
+			break;
+	}
+
+	reconnecting = false;
 	if (!isStreamRelay)
 	{
 		pthread_mutex_lock(&ringMutex);
@@ -374,7 +430,6 @@ void eHttpsStream::thread()
 		pthread_cond_broadcast(&ringNotEmpty);
 		pthread_mutex_unlock(&ringMutex);
 	}
-	return;
 }
 
 int eHttpsStream::close()
@@ -519,7 +574,10 @@ ssize_t eHttpsStream::read(off_t offset, void *buf, size_t count)
 		}
 		ssize_t got = readFromRing(b + pre, count - pre);
 		if (got <= 0)
+		{
+			partialPktSz = pre; /* nothing read: keep the saved partial packet (still in partialPkt) for the next read */
 			return got;
+		}
 		return syncNextRead(buf, (ssize_t)(got + pre));
 	}
 }
@@ -539,7 +597,7 @@ int eHttpsStream::valid()
 		else
 		{
 			pthread_mutex_lock(&ringMutex);
-			int ok = (ringFill > 0 || (!ringEof && streamSocket >= 0)) ? 1 : 0;
+			int ok = (ringFill > 0 || (!ringEof && (streamSocket >= 0 || reconnecting))) ? 1 : 0;
 			pthread_mutex_unlock(&ringMutex);
 			return ok;
 		}
@@ -705,12 +763,11 @@ ssize_t eHttpsStream::sslRead(void *buf, size_t count)
 	{
 		if (currentChunkSize == 0)
 		{
-			ssize_t r;
+			ssize_t r; 
 			do {
 				r = SSL_readLine(ssl, &tmpBuf, &tmpBufSize);
 				if (r < 0) return (total_read > 0) ? (ssize_t)total_read : -1;
-			} while (!*tmpBuf && r > 0); /* skip blank lines between chunks */
-			if (r == 0) break;
+			} while (r == 0); /* the CRLF that ends a chunk is an empty line: read on to the next chunk's size line (see eHttpStream::socketRead) */
 			currentChunkSize = strtol(tmpBuf, NULL, 16);
 			if (currentChunkSize == 0) return (total_read > 0) ? (ssize_t)total_read : -1;
 		}
@@ -728,16 +785,23 @@ ssize_t eHttpsStream::sslRead(void *buf, size_t count)
 
 /* fillRingBuffer — producer loop: runs inside the streaming thread and pumps
  * decrypted HTTPS data into the ring buffer until EOF, error, or abort. */
-void eHttpsStream::fillRingBuffer()
+bool eHttpsStream::fillRingBuffer(size_t &received)
 {
 	const size_t chunk = 65536; /* 64 KB at a time from SSL */
 	unsigned char *tmp = (unsigned char*)malloc(chunk);
+	bool lost = false;
+	received = 0;
 	if (tmp)
 	{
 		while (!threadAbort)
 		{
 			ssize_t got = sslRead(tmp, chunk);
-			if (got <= 0) break;
+			if (got <= 0)
+			{
+				lost = true;
+				break;
+			}
+			received += (size_t)got;
 
 			size_t written = 0;
 			while (written < (size_t)got && !threadAbort)
@@ -778,20 +842,40 @@ void eHttpsStream::fillRingBuffer()
 		free(tmp);
 	}
 
-	/* signal EOF to any blocked reader */
-	pthread_mutex_lock(&ringMutex);
-	ringEof = true;
-	pthread_cond_broadcast(&ringNotEmpty);
-	pthread_mutex_unlock(&ringMutex);
+	/* the caller signals EOF (or reconnects) */
+	return lost;
 }
 
 /* readFromRing — consumer: copies up to count bytes out of the ring buffer,
- * blocking until data is available or EOF/abort is signalled. */
+ * waiting up to 100 ms for data (then -1/EAGAIN), or until EOF/abort is signalled. */
 ssize_t eHttpsStream::readFromRing(void *buf, size_t count)
 {
 	pthread_mutex_lock(&ringMutex);
-	while (ringFill == 0 && !ringEof && !threadAbort)
-		pthread_cond_wait(&ringNotEmpty, &ringMutex);
+	if (ringFill == 0 && !ringEof && !threadAbort)
+	{
+		/* Wait at most 100 ms. A condition wait is not interrupted by the SIGUSR1 that eFilePushThread::stop() sends, so an
+		 * unbounded wait on a stalled source kept the push thread (and the main thread joining it) blocked until the producer
+		 * gave up (~30 s with the stall recovery). Returning EAGAIN lets the push thread check its stop flag and read again. */
+		struct timespec until;
+		clock_gettime(CLOCK_MONOTONIC, &until);
+		until.tv_nsec += 100 * 1000000L;
+		if (until.tv_nsec >= 1000000000L)
+		{
+			until.tv_sec++;
+			until.tv_nsec -= 1000000000L;
+		}
+		while (ringFill == 0 && !ringEof && !threadAbort)
+		{
+			if (pthread_cond_timedwait(&ringNotEmpty, &ringMutex, &until) == ETIMEDOUT)
+				break;
+		}
+		if (ringFill == 0 && !ringEof && !threadAbort)
+		{
+			pthread_mutex_unlock(&ringMutex);
+			errno = EAGAIN;
+			return -1;
+		}
+	}
 
 	if (ringFill == 0)
 	{
@@ -843,7 +927,11 @@ void eHttpsStream::detectStreamRelay(const std::string &url)
 		ringEof = false;
 		threadAbort = false;
 		pthread_mutex_init(&ringMutex, NULL);
-		pthread_cond_init(&ringNotEmpty, NULL);
+		pthread_condattr_t attr;
+		pthread_condattr_init(&attr);
+		pthread_condattr_setclock(&attr, CLOCK_MONOTONIC); /* timed wait in readFromRing() must not follow wall clock (DVB time) jumps */
+		pthread_cond_init(&ringNotEmpty, &attr);
+		pthread_condattr_destroy(&attr);
 		pthread_cond_init(&ringNotFull, NULL);
 	}
 }

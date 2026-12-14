@@ -1,14 +1,15 @@
-from os import listdir, path as ospath, popen, statvfs
+from os import listdir, path as ospath
 from platform import libc_ver
 from re import search, sub
 from requests import get
 from sys import version_info, version as pyversion
-from enigma import eTimer, getDesktop, getEnigmaLastCommitDate, getEnigmaLastCommitHash, getEGLVersionString, getGLESVersionString, eDVBCSAEngine
+from enigma import eTimer, getDesktop, getEnigmaLastCommitDate, getEnigmaLastCommitHash, getEGLVersionString, getGLESVersionString
 from Components.About import getBoxUptime, getCPUArch, getEnigmaUptime, getIfConfig, getIfTransferredData
 from Components.ActionMap import ActionMap
 from Components.Button import Button
 from Components.config import config
-from Components.Harddisk import harddiskmanager, bytesToHumanReadable
+from Components.Harddisk import harddiskmanager, bytesToHumanReadable, filesystemUsage, getBlockDeviceSizeBytes
+from Components.Label import Label
 from Components.Network import iNetwork
 from Components.NimManager import nimmanager
 from Components.Pixmap import MultiPixmap
@@ -30,7 +31,7 @@ from twisted.internet import threads
 def getFlashDateString():
 	if ospath.isfile('/etc/install'):
 		with open("/etc/install", "r") as f:
-			return _formatDate(f.read())
+			return _formatDate(f.read().strip())
 	else:
 		return _("unknown")
 
@@ -128,9 +129,8 @@ def getprocessorTemperature():
 	return tempinfo
 
 
-def df_h(find=None, binary=False):
-
-	# Ubuntu base10/base2 units policy (since 2010): https://wiki.ubuntu.com/UnitsPolicy
+def df_h(find=None, binary=True):
+	# 'binary' remains for compatibility; all filesystem sizes use IEC units.
 
 	# Format of /proc/mounts
 	# The 1st column specifies the device that is mounted.
@@ -156,14 +156,27 @@ def df_h(find=None, binary=False):
 	for mount in open("/proc/mounts").readlines():
 		fs_spec, fs_file, fs_vfstype, fs_mntops, fs_freq, fs_passno = mount.split()
 		if True:  # fs_spec.startswith('/'):  # possible filtering here if necessary
-			r = statvfs(fs_file)
 			if find is None or find == fs_file:
-				total = r.f_bsize * r.f_blocks
-				free = r.f_bsize * r.f_bfree
-				used = total - free
-				usedpercent = "%d%%" % (100 * used // total if total else 100)  # sanity against ZeroDivisionError if total is 0
-				out.append((fs_spec, bytesToHumanReadable(int(total), binary=binary), bytesToHumanReadable(int(used), binary=binary), bytesToHumanReadable(int(free), binary=binary), usedpercent, fs_file))
+				total, used, free, percent = filesystemUsage(fs_file)
+				# Local block-device capacity must match Devices Manager;
+				# network and virtual mounts retain their filesystem totals.
+				partition_size = getBlockDeviceSizeBytes(fs_spec)
+				if partition_size is not None:
+					total = partition_size
+				usedpercent = "%d%%" % percent
+				out.append((fs_spec, bytesToHumanReadable(total), bytesToHumanReadable(used), bytesToHumanReadable(free), usedpercent, fs_file))
 	return out
+
+
+def networkBytesToDecimalBits(size_bytes):
+	# Network quantities are decimal bits, never binary storage units.
+	bits = float(size_bytes) * 8
+	units = ("b", "Kb", "Mb", "Gb", "Tb")
+	unit = 0
+	while bits >= 1000 and unit < len(units) - 1:
+		bits /= 1000
+		unit += 1
+	return ("%.0f %s" if unit == 0 else "%.2f %s") % (bits, units[unit])
 
 
 class AboutBase(TextBox, ColorizeText):
@@ -257,8 +270,9 @@ class About(AboutBase):
 		AboutText += _("GCC version:\t%s\n") % getGccVersion()
 		AboutText += _("Glibc version:\t%s\n") % getGlibcVersion()
 		AboutText += _("FFmpeg version:\t%s\n") % getVersionFromOpkg("ffmpeg")
-		if eDVBCSAEngine.isAvailable():
-			AboutText += _("Libdvbcsa version:\t%s\n") % (eDVBCSAEngine.getLibraryVersion())
+		if fileReadLine("/sys/module/dmxcsa/initstate") == "live":
+			dmxcsaVersion = fileReadLine("/sys/module/dmxcsa/version").title().replace("-", " ")
+			AboutText += _("Software descrambling:\t%s\n") % (f"DmxCSA {dmxcsaVersion}" if dmxcsaVersion else _("No -check dmxcsa installation and Oscam status"))
 		AboutText += _("OpenSSL version:\t%s\n") % getVersionFromOpkg("openssl")
 		if BoxInfo.getItem("rust"):
 			AboutText += _("Rust version:\t%s\n") % str(BoxInfo.getItem("rust"))
@@ -357,7 +371,12 @@ class AboutUserInstalledPlugins(AboutBase):
 		self.onLayoutFinish.append(self.startfetch)
 
 	def startfetch(self):
-		threads.deferToThread(self.reader.run, self.callback)
+		threads.deferToThread(self.fetch).addCallback(self.callback)  # callback runs in the main thread
+
+	def fetch(self):
+		plugins = []
+		self.reader.run(plugins.extend)
+		return plugins
 
 	def callback(self, plugins):
 		if plugins:
@@ -433,7 +452,7 @@ class Devices(AboutBase):
 
 		networkmountinfo = []
 		for device in mountdict:
-			if device.startswith(("192", "//192")):  # LAN IP starting 192.xxx.xxx.xxx (Is this a good check? Will all LAN IPs start 192? No!)
+			if device.startswith("//") or ":/" in device:  # cifs "//host/share" or nfs "host:/path"
 				ipaddress = mountdict[device][0]
 				mounttotal = mountdict[device][1]
 				mountfree = mountdict[device][3]
@@ -454,37 +473,72 @@ class SystemMemoryInfo(AboutBase):
 	def __init__(self, session):
 		AboutBase.__init__(self, session, labels=True)
 		self.setTitle(_("Memory"))
-		out_lines = open("/proc/meminfo").readlines()  # output is in kiB so multiply by 1024
+		out_lines = open("/proc/meminfo").readlines()  # /proc/meminfo reports KiB; convert to bytes.
 		self.AboutText = self.addColor(_("RAM")) + "\n"
 		for lidx in range(len(out_lines) - 1):
 			tstLine = out_lines[lidx].split()
 			if "MemTotal:" in tstLine:
 				MemTotal = out_lines[lidx].split()
-				self.AboutText += _("Total memory:") + "\t" + bytesToHumanReadable(int(MemTotal[1]) * 1024, binary=True) + "\n"
+				self.AboutText += _("Total memory:") + "\t" + bytesToHumanReadable(int(MemTotal[1]) * 1024) + "\n"
 			if "MemFree:" in tstLine:
 				MemFree = out_lines[lidx].split()
-				self.AboutText += _("Free memory:") + "\t" + bytesToHumanReadable(int(MemFree[1]) * 1024, binary=True) + "\n"
+				self.AboutText += _("Free memory:") + "\t" + bytesToHumanReadable(int(MemFree[1]) * 1024) + "\n"
 			if "Buffers:" in tstLine:
 				Buffers = out_lines[lidx].split()
-				self.AboutText += _("Buffers:") + "\t" + bytesToHumanReadable(int(Buffers[1]) * 1024, binary=True) + "\n"
+				self.AboutText += _("Buffers:") + "\t" + bytesToHumanReadable(int(Buffers[1]) * 1024) + "\n"
 			if "Cached:" in tstLine:
 				Cached = out_lines[lidx].split()
-				self.AboutText += _("Cached:") + "\t" + bytesToHumanReadable(int(Cached[1]) * 1024, binary=True) + "\n"
+				self.AboutText += _("Cached:") + "\t" + bytesToHumanReadable(int(Cached[1]) * 1024) + "\n"
 			if "SwapTotal:" in tstLine:
 				SwapTotal = out_lines[lidx].split()
-				self.AboutText += _("Total swap:") + "\t" + bytesToHumanReadable(int(SwapTotal[1]) * 1024, binary=True) + "\n"
+				self.AboutText += _("Total swap:") + "\t" + bytesToHumanReadable(int(SwapTotal[1]) * 1024) + "\n"
 			if "SwapFree:" in tstLine:
 				SwapFree = out_lines[lidx].split()
-				self.AboutText += _("Free swap:") + "\t" + bytesToHumanReadable(int(SwapFree[1]) * 1024, binary=True) + "\n\n"
+				self.AboutText += _("Free swap:") + "\t" + bytesToHumanReadable(int(SwapFree[1]) * 1024) + "\n\n"
 
-		flash = df_h(find="/")[0]
-
-		self.AboutText += self.addColor(_("FLASH")) + "\n"
-		self.AboutText += _("Total:") + "\t" + flash[1] + "\n"
-		self.AboutText += _("Free:") + "\t" + flash[3] + "\n\n"
+		flash = df_h(find="/")
+		if flash:
+			self.AboutText += self.addColor(_("FLASH")) + "\n"
+			self.AboutText += _("Total:") + "\t" + flash[0][1] + "\n"
+			self.AboutText += _("Free:") + "\t" + flash[0][3] + "\n\n"
 
 		self["AboutScrollLabel"].setText(self.AboutText)
 
+
+class SystemSwapsInfo(AboutBase):
+	def __init__(self, session):
+		AboutBase.__init__(self, session, labels=True)
+		self.setTitle(_("System swap files"))
+		self["AboutScrollLabel"] = Label("")
+		swapinfo = _("Swap Status: Disabled")
+		self.AboutText = ""
+		self.onLayoutFinish.append(self.updateSwap)
+
+	def updateSwap(self):
+		self.AboutText = ""
+		try:
+			with open("/proc/swaps", "r") as f:
+				next(f, None)
+				for line in f:
+					parts = line.split()
+					if len(parts) < 3:
+						continue
+					try:
+						device = parts[0].strip()
+						size = bytesToHumanReadable(int(parts[2].strip()) * 1024).strip()
+						used = bytesToHumanReadable(int(parts[3].strip()) * 1024).strip()
+						self.AboutText += _("Swap status: \tActive") + "\n" + _("Swap file:") + "\t" + device + "\n" + _("Swap size:") + "\t" + size + "\n" + _("Swap used:") + "\t" + used + "\n"
+					except ValueError:
+						continue
+		except (IOError, ValueError):
+			self.AboutText = _("Unable To Read Swap Information") + "\n"
+		if not self.AboutText.strip():
+			self.AboutText = _("No Active Swaps Found") + "\n"
+		from enigma import eLabel
+		if hasattr(self["AboutScrollLabel"], "instance") and self["AboutScrollLabel"].instance:
+			self["AboutScrollLabel"].instance.setHAlign(eLabel.alignLeft)
+
+		self["AboutScrollLabel"].setText(self.AboutText)
 
 class SystemNetworkInfo(AboutBase):
 	def __init__(self, session):
@@ -521,79 +575,37 @@ class SystemNetworkInfo(AboutBase):
 				from Plugins.SystemPlugins.WirelessLan.Wlan import iStatus
 
 				self.iStatus = iStatus
-			except:
+			except ImportError:
 				pass
-			self.resetList()
 			self.onClose.append(self.cleanup)
 		self.onLayoutFinish.append(self.updateStatusbar)
 
 	def createscreen(self):
 		self.AboutText = ""
 		self.iface = "eth0"
-		eth0 = getIfConfig("eth0")
-		if "addr" in eth0:
-			self.AboutText += _("IP:") + "\t" + eth0["addr"] + "\n"
-			if "netmask" in eth0:
-				self.AboutText += _("Netmask:") + "\t" + eth0["netmask"] + "\n"
-			if "hwaddr" in eth0:
-				self.AboutText += _("MAC:") + "\t" + eth0["hwaddr"] + "\n"
-			self.iface = "eth0"
-
-		eth1 = getIfConfig("eth1")
-		if "addr" in eth1:
-			self.AboutText += _("IP:") + "\t" + eth1["addr"] + "\n"
-			if "netmask" in eth1:
-				self.AboutText += _("Netmask:") + "\t" + eth1["netmask"] + "\n"
-			if "hwaddr" in eth1:
-				self.AboutText += _("MAC:") + "\t" + eth1["hwaddr"] + "\n"
-			self.iface = "eth1"
-
-		ra0 = getIfConfig("ra0")
-		if "addr" in ra0:
-			self.AboutText += _("IP:") + "\t" + ra0["addr"] + "\n"
-			if "netmask" in ra0:
-				self.AboutText += _("Netmask:") + "\t" + ra0["netmask"] + "\n"
-			if "hwaddr" in ra0:
-				self.AboutText += _("MAC:") + "\t" + ra0["hwaddr"] + "\n"
-			self.iface = "ra0"
-
-		wlan0 = getIfConfig("wlan0")
-		if "addr" in wlan0:
-			self.AboutText += _("IP:") + "\t" + wlan0["addr"] + "\n"
-			if "netmask" in wlan0:
-				self.AboutText += _("Netmask:") + "\t" + wlan0["netmask"] + "\n"
-			if "hwaddr" in wlan0:
-				self.AboutText += _("MAC:") + "\t" + wlan0["hwaddr"] + "\n"
-			self.iface = "wlan0"
-
-		wlan3 = getIfConfig("wlan3")
-		if "addr" in wlan3:
-			self.AboutText += _("IP:") + "\t" + wlan3["addr"] + "\n"
-			if "netmask" in wlan3:
-				self.AboutText += _("Netmask:") + "\t" + wlan3["netmask"] + "\n"
-			if "hwaddr" in wlan3:
-				self.AboutText += _("MAC:") + "\t" + wlan3["hwaddr"] + "\n"
-			self.iface = "wlan3"
+		for iface in ("eth0", "eth1", "ra0", "wlan0", "wlan3"):
+			ifconfig = getIfConfig(iface)
+			if "addr" in ifconfig:
+				self.AboutText += _("IP:") + "\t" + ifconfig["addr"] + "\n"
+				if "netmask" in ifconfig:
+					self.AboutText += _("Netmask:") + "\t" + ifconfig["netmask"] + "\n"
+				if "hwaddr" in ifconfig:
+					self.AboutText += _("MAC:") + "\t" + ifconfig["hwaddr"] + "\n"
+				self.iface = iface
 
 		rx_bytes, tx_bytes = getIfTransferredData(self.iface)
-		self.AboutText += "\n" + _("Bytes received:") + "\t" + bytesToHumanReadable(int(rx_bytes)) + "\n"
-		self.AboutText += _("Bytes sent:") + "\t" + bytesToHumanReadable(int(tx_bytes)) + "\n"
-		for line in popen("ethtool %s |grep Speed" % self.iface, "r"):
-			line = line.strip().split(":")
-			line = line[1].replace(" ", "")
-			if "Speed:" in line:
-				self.AboutText += _("Speed:") + "\t" + line + _("Mb/s")
-		hostname = open("/proc/sys/kernel/hostname").read()
+		self.AboutText += "\n" + _("Data received:") + "\t" + networkBytesToDecimalBits(int(rx_bytes)) + "\n"
+		self.AboutText += _("Data sent:") + "\t" + networkBytesToDecimalBits(int(tx_bytes)) + "\n"
+		speed = fileReadLine(f"/sys/class/net/{self.iface}/speed", default="")  # -1 or unreadable when there is no link
+		if speed.isdigit() and int(speed) > 0:
+			self.AboutText += _("Speed:") + "\t" + speed + " " + _("Mb/s") + "\n"
+		hostname = fileReadLine("/proc/sys/kernel/hostname", default="")
 		self.AboutText += "\n" + _("Hostname:") + "\t" + hostname + "\n"
 		self["AboutScrollLabel"].setText(self.AboutText)
 
 	def cleanup(self):
 		if self.iStatus:
 			self.iStatus.stopWlanConsole()
-
-	def resetList(self):
-		if self.iStatus:
-			self.iStatus.getDataForInterface(self.iface, self.getInfoCB)
 
 	def getInfoCB(self, data, status):
 		self.LinkState = None
@@ -689,16 +701,21 @@ class SystemNetworkInfo(AboutBase):
 			iNetwork.getLinkState(self.iface, self.dataAvail)
 			self["devicepic"].setPixmapNum(0)
 		self["devicepic"].show()
-		threads.deferToThread(self.getWanIP)
+		threads.deferToThread(self.getWanIP).addCallback(self.showWanIP)  # showWanIP runs in the main thread
 
 	def getWanIP(self):
 		try:
 			r = get("http://ipecho.net/plain", timeout=1)
 			r.raise_for_status()
-			self.AboutText += _("Wan IP:") + "\t" + r.content.decode() + "\n"
-			self["AboutScrollLabel"].setText(self.AboutText)
+			return r.content.decode().strip()
 		except Exception as err:
 			print("[SystemNetworkInfo][getWanIP] error fetching Wan IP:\n", err, "\n")
+		return ""
+
+	def showWanIP(self, wanIP):
+		if wanIP:
+			self.AboutText += _("Wan IP:") + "\t" + wanIP + "\n"
+			self["AboutScrollLabel"].setText(self.AboutText)
 
 	def dataAvail(self, data):
 		self.LinkState = None

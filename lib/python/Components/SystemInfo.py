@@ -1,9 +1,9 @@
 from ast import literal_eval
 from hashlib import md5
 from os import listdir, access, R_OK
-from os.path import isfile, join as pathjoin
+from os.path import exists, isfile, join as pathjoin
 from re import split
-from enigma import Misc_Options, eDVBCIInterfaces, eDVBResourceManager, eDVBCSAEngine, getEnigmaLastCommitHash, getOARev, eglOsdRectSupported
+from enigma import Misc_Options, eDVBCIInterfaces, eDVBResourceManager, getEnigmaLastCommitHash, getOARev, eglOsdRectSupported
 
 from Components.RcModel import rc_model
 from Tools.Directories import fileCheck, fileExists, fileHas, pathExists, resolveFilename, SCOPE_LIBDIR, SCOPE_SKIN, fileReadLine, fileReadLines
@@ -191,10 +191,11 @@ SystemInfo["CanChangeOsdAlpha"] = access('/proc/stb/video/alpha', R_OK) and True
 SystemInfo["CanChangeOsdPosition"] = (access('/proc/stb/fb/dst_left', R_OK) or access('/proc/stb/vmpeg/0/dst_left', R_OK) or eglOsdRectSupported()) and True or False
 SystemInfo["OsdSetup"] = SystemInfo["CanChangeOsdPosition"]
 SystemInfo["HasUsbhdd"] = {}
+SystemInfo["HasSoftCSA"] = exists("/sys/module/dmxcsa")
 SystemInfo["ArchIsARM"] = ARCHITECTURE.startswith(("arm", "cortex"))
 SystemInfo["ArchIsARM64"] = "64" in ARCHITECTURE
 SystemInfo["HasInitCam"] = hasInitCam()
-SystemInfo["HasSoftCSA"] = eDVBCSAEngine.isAvailable()
+SystemInfo["HasSoftCSA"] = exists("/sys/module/dmxcsa")
 SystemInfo["MachineBrand"] = DISPLAYBRAND
 SystemInfo["MachineName"] = SystemInfo["machinename"]
 SystemInfo["DeveloperImage"] = IMAGETYPE.lower() != "release"
@@ -255,10 +256,7 @@ SystemInfo["LCDMiniTVPiP"] = SystemInfo["LCDMiniTV"]
 SystemInfo["LcdPowerOn"] = fileExists("/proc/stb/power/vfd")
 SystemInfo["FastChannelChange"] = False
 SystemInfo["Blindscan_t2_available"] = fileCheck("/proc/stb/info/vumodel") and MODEL.startswith("vu")
-SystemInfo["Vu_EAC3_fix"] = MODEL in ("vuultimo4k", "vuduo4kse")
-SystemInfo["CanNot_DTS_Transcode"] = MODEL in ("h7", "h17")
-SystemInfo["CanNot_TrueHD_Transcode"] = MODEL in ("h7", "h17")
-SystemInfo["UseServiceHisilicon"] = MODEL in ("pulse4k", "pulse4kmini")  # Allows ServiceHiSilicon to only used to passthrough Dolby TrueHD audio.
+SystemInfo["UseServiceHisilicon"] = MODEL in ("pulse4k", "pulse4kmini")  # Allows ServiceHiSilicon to only used to passthrough TrueHD & DTS audio.
 SystemInfo["HasTranscoding"] = pathExists("/proc/stb/encoder/0") or fileCheck("/dev/bcm_enc0")
 SystemInfo["HasH265Encoder"] = fileHas("/proc/stb/encoder/0/vcodec_choices", "h265")
 SystemInfo["CanNotDoSimultaneousTranscodeAndPIP"] = MODEL in ("vusolo4k", "gb7252")

@@ -1,14 +1,22 @@
-from os import listdir
+from os import scandir
 from os.path import join, normpath, isdir
 from re import compile
 
-from enigma import ePixmap, eServiceCenter, eServiceReference, eTimer, iServiceInformation, BT_SCALE, BT_KEEP_ASPECT_RATIO, BT_HALIGN_CENTER, BT_VALIGN_CENTER
+from enigma import ePixmap, eServiceCenter, eServiceReference, eTimer, iServiceInformation, BT_SCALE, BT_KEEP_ASPECT_RATIO, BT_HALIGN_CENTER, BT_VALIGN_CENTER, eListboxServiceContent
 
 from Components.config import config
 from Components.Harddisk import harddiskmanager
 from Components.Renderer.Renderer import Renderer
 from Tools.Alternatives import GetWithAlternative
 from Tools.Directories import pathExists, SCOPE_CURRENT_SKIN, resolveFilename, sanitizeFilename
+
+
+def invalidateListPicons():
+	# The service lists cache the picon of every row they have drawn; tell them the picon source changed.
+	try:
+		eListboxServiceContent.invalidatePiconCaches()
+	except Exception as err:
+		print("[Picon] invalidatePiconCaches failed", err)
 
 
 class PiconLocator:
@@ -50,11 +58,11 @@ class PiconLocator:
 			try:
 				path = join(normpath(mountpoint), piconDirectory)
 				if isdir(path) and path not in self.searchPaths:
-					for fn in listdir(path):
-						if fn.endswith((".png", ".svg")):
+					with scandir(path) as entries:
+						if any(entry.name.endswith((".png", ".svg")) for entry in entries):
 							print("[PiconLocator] adding path:", path)
 							self.searchPaths.append(path)
-							break
+							invalidateListPicons()
 			except Exception as err:
 				print("[PiconLocator] Error adding mount point", err)
 
@@ -66,6 +74,7 @@ class PiconLocator:
 				print("[PiconLocator] removed path:", path)
 				if path == self.activePiconPath:
 					self.activePiconPath = None
+				invalidateListPicons()
 
 	def __onPartitionChange(self, why, part):
 		if why == "add":
@@ -93,6 +102,7 @@ class PiconLocator:
 		value = normpath(value)
 		if pathExists(value) and not value.startswith(("/media/net", "/media/autofs")) and value not in self.searchPaths:
 			self.searchPaths.append(value)
+			invalidateListPicons()
 
 	def __iterServiceRefPiconCandidates(self, serviceRef):
 		# remove the path and name fields, and replace ":" with "_"
@@ -162,6 +172,22 @@ initPiconPaths()
 
 def getPiconName(serviceRef):
 	return piconLocator.getPiconName(serviceRef)
+
+
+def getDefaultPiconPath():
+	if piconLocator.activePiconPath:
+		return piconLocator.activePiconPath
+	if len(piconLocator.searchPaths) == 1:
+		return piconLocator.searchPaths[0]
+
+	def piconCount(path):
+		try:
+			with scandir(path) as entries:
+				return sum(1 for entry in entries if entry.name.endswith((".png", ".svg")))
+		except OSError:  # e.g. the folder was deleted or renamed after it was added
+			return 0
+
+	return max(piconLocator.searchPaths, key=piconCount, default=None)
 
 
 class Picon(Renderer):

@@ -353,6 +353,8 @@ private:
 	bool m_clear_buffers;
 	bool m_clear_buffers_done_once;
 	bool m_initial_start;
+	/* TrueHD/DTS AC3 transcoding happens in the audio sink bin */
+	bool m_hdaudio_sinkbin;
 	bool m_send_ev_start;
 	/* True once evFirstFrame has been fired for this playback session -
 	 * see its firing sites in gstBusCall() for why this needs its own
@@ -487,6 +489,9 @@ private:
 	bufferInfo m_bufferInfo;
 	errorInfo m_errorInfo;
 	std::string m_download_buffer_path;
+		/* playing through the connection of a recording of this url, see eServiceMP3Record::attachPlayer() */
+	bool m_watch_recording;
+	GstElement *m_recording_appsrc;
 	eServiceMP3(eServiceReference ref);
 	sigc::signal<void(iPlayableService*,int)> m_event;
 	enum
@@ -646,8 +651,10 @@ private:
 	 * it started, both of which happen later, off-thread. Skips itself for
 	 * a live source, same as clearBuffers() and for the same reason
 	 * (nothing to seek back to).
+	 *
+	 * at: the position to flush at, or -1 to read the current one.
 	 */
-	bool flushNearCurrentPosition();
+	bool flushNearCurrentPosition(pts_t at = -1);
 
 	gint m_aspect, m_width, m_height, m_framerate, m_progressive, m_gamma;
 	int m_hdr_type;                  // 0=SDR 1=HDR10 2=HLG 3=HDR

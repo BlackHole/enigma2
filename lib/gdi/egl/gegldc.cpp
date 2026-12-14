@@ -224,6 +224,10 @@ bool gEGLDC::tryInitEGL(int version) {
 		m_max_tex_size = 0;
 #endif
 		m_texture_manager.setMaxTextureSize(m_max_tex_size);
+		if (m_window_provider && m_window_provider->textureBudgetMB() > 0) {
+			m_texture_manager.setDefaultBudget((size_t)m_window_provider->textureBudgetMB() << 20);
+			eDebug("[gEGLDC] small GPU heap: texture budget %dMB (ENIGMA_TEX_BUDGET_MB overrides)", m_window_provider->textureBudgetMB());
+		}
 		const char* renderer = (const char*)glGetString(GL_RENDERER);
 		eDebug("[gEGLDC] GL_RENDERER=%s GL_MAX_TEXTURE_SIZE=%d GL_MAX_RENDERBUFFER_SIZE=%d", renderer ? renderer : "(null)", (int)max_tex, (int)max_rb);
 		updatePhysicalSize(m_width, m_height);
@@ -464,6 +468,7 @@ bool gEGLDC::initEGL() {
 		eFatal("[gEGLDC] failed to initialise texture shader!");
 		return false;
 	}
+	m_texture_shader.setTextureManager(&m_texture_manager);
 	if (!m_text_shader.init()) {
 		eFatal("[gEGLDC] failed to initialise text shader!");
 		return false;
@@ -474,6 +479,17 @@ bool gEGLDC::initEGL() {
 	}
 	if (!m_web_overlay.initGL())
 		eDebug("[gEGLDC] web overlay layer unavailable (shader/limits) - the browser cannot be shown through gEGLDC");
+	// The browser shares the small GPU heap and cannot evict: when its layer opens, drop every cached GUI texture first (they
+	// re-upload on demand, trimmed to the web budget by flip()).
+	m_web_overlay.setOnShow([this]() {
+		flushBlitBatch();
+		flushTextBatch();
+		m_texture_manager.processDeletions();
+		const size_t released = m_texture_manager.releaseUnusedTextures();
+		m_texture_manager.processDeletions();
+		glFinish();
+		eDebug("[gEGLDC] web layer opening/visible: released %.1fMB of GUI textures", released / 1048576.0);
+	});
 
 	// 9. upload projection matrices
 	m_basic_shader.setResolution((float)m_width, (float)m_height);
@@ -607,26 +623,56 @@ void gEGLDC::applyOsdRect() {
 	updatePhysicalSize(m_width, m_height);
 	applyViewport();
 	glBindFramebuffer(GL_FRAMEBUFFER, m_use_shadow_fbo ? m_shadow_fbo : 0);
-	glScissor(0, 0, m_phys_width, m_phys_height);
+	glScissorCached(0, 0, m_phys_width, m_phys_height);
 	glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
 	glClear(GL_COLOR_BUFFER_BIT);
+}
+
+// A closed GL driver validates and re-emits state even for a call that changes nothing, and a list frame issues
+// hundreds of draws that share one scissor rect / one blend function - so identical repeats are dropped here. Only
+// this class touches scissor and (through setAlphaBlendMode / rawBlendFunc) the blend function; anything else that
+// does (the web overlay, a new frame) must call invalidateGlStateCache().
+void gEGLDC::glScissorCached(int x, int y, int w, int h) {
+	if (m_gl_scissor_valid && m_gl_scissor[0] == x && m_gl_scissor[1] == y && m_gl_scissor[2] == w && m_gl_scissor[3] == h)
+		return;
+	m_gl_scissor[0] = x;
+	m_gl_scissor[1] = y;
+	m_gl_scissor[2] = w;
+	m_gl_scissor[3] = h;
+	m_gl_scissor_valid = true;
+	glScissor(x, y, w, h);
+}
+
+void gEGLDC::rawBlendFunc(GLenum srcRGB, GLenum dstRGB, GLenum srcA, GLenum dstA) {
+	m_gl_blend_mode = -1; // not one of the two setAlphaBlendMode() states
+	glBlendFuncSeparate(srcRGB, dstRGB, srcA, dstA);
 }
 
 void gEGLDC::setGlScissor(const eRect& rect) {
 	if (!isScaled()) {
 		int sx = rect.x();
 		int sy = m_height - (rect.y() + rect.height());
-		glScissor(sx, sy, rect.width(), rect.height());
+		glScissorCached(sx, sy, rect.width(), rect.height());
 		return;
 	}
 
-	// Logical (top-down) rect -> physical (bottom-up) pixels. Rounded outwards
-	// so a scaled-down edge never loses its partially covered pixel row/column.
+	// Logical (top-down) rect -> physical (bottom-up) pixels. Horizontally rounded outwards
+	// so a scaled-down edge never loses its partially covered pixel column.
+	//
+	// Vertically to the nearest row (an edge exactly on a half row goes to the row above it): a quad is rasterised
+	// by pixel centres, so the pixel row that a shared edge cuts in half (a 25 px list row scaled by 1.5 is 37.5 px
+	// high: every second row edge lies in the middle of a pixel row) is drawn by the quad above the edge and only
+	// by it. Rounding outwards let the scissor of the row below reach into that pixel row as well: a selection bar
+	// or other image that is taller than its row and clipped to it (clipped by the scissor, not by its geometry)
+	// then left a one pixel line in the row above, which only a repaint of that row removes. A list showed a line
+	// at every second row after moving down the list and lost them again moving up.
 	int x0 = std::max(0, m_content_x + (int)std::floor(rect.x() * m_scale_x));
 	int x1 = std::min(m_phys_width, m_content_x + (int)std::ceil((rect.x() + rect.width()) * m_scale_x));
-	int y0 = std::max(0, m_content_y + (int)std::floor(rect.y() * m_scale_y));
-	int y1 = std::min(m_phys_height, m_content_y + (int)std::ceil((rect.y() + rect.height()) * m_scale_y));
-	glScissor(x0, m_phys_height - y1, std::max(0, x1 - x0), std::max(0, y1 - y0));
+	int y0 = std::max(0, m_content_y + (int)std::floor(rect.y() * m_scale_y + 0.5f));
+	int y1 = std::min(m_phys_height, m_content_y + (int)std::floor((rect.y() + rect.height()) * m_scale_y + 0.5f));
+	if (rect.height() > 0 && y1 <= y0) // a scaled-down rect thinner than a pixel row keeps one row, as when rounding outwards
+		y1 = std::min(m_phys_height, y0 + 1);
+	glScissorCached(x0, m_phys_height - y1, std::max(0, x1 - x0), std::max(0, y1 - y0));
 }
 
 void gEGLDC::setAlphaBlendMode(bool trueAlphaBlend) {
@@ -659,6 +705,10 @@ void gEGLDC::setAlphaBlendMode(bool trueAlphaBlend) {
 	// window background. Ignoring the destination entirely instead makes
 	// this draw's own alpha the absolute truth for video-plane visibility
 	// at the pixels it touches.
+	const int mode = trueAlphaBlend ? 1 : 0;
+	if (m_gl_blend_mode == mode)
+		return;
+	m_gl_blend_mode = mode;
 	if (trueAlphaBlend)
 		glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 	else
@@ -862,6 +912,9 @@ void gEGLDC::executeRectangle(const gOpcode* op) {
 		const float w = op->parm.rectangle->area.width();
 		const float h = op->parm.rectangle->area.height();
 		const float alpha = 1.0f - (m_background_color_rgb.a / 255.0f);
+		// Gradient length along its axis: the rect itself, or the full (e.g. whole
+		// progress bar) length when setGradient() gave a larger fullSize.
+		const float grad_span = std::max(m_gradient_orientation == 2 ? w : h, (float)m_gradient_fullSize);
 		auto drawPass = [&](bool coverage_alpha) {
 			for (unsigned int i = 0; i < m_current_clip.rects.size(); ++i) {
 				if (m_profile) {
@@ -873,7 +926,7 @@ void gEGLDC::executeRectangle(const gOpcode* op) {
 				}
 				setGlScissor(m_current_clip.rects[i]);
 				m_advanced_shader.drawAdvancedRect(x, y, w, h, m_radius, m_radius_edges, m_gradient_colors, m_gradient_orientation, m_gradient_alphablend > 0, alpha,
-												   m_background_color_rgb, m_border_width, m_border_color, coverage_alpha);
+												   m_background_color_rgb, m_border_width, m_border_color, coverage_alpha, nullptr, grad_span);
 			}
 		};
 
@@ -910,7 +963,7 @@ void gEGLDC::executeRectangle(const gOpcode* op) {
 				out[0] = sr; out[1] = sg; out[2] = sb; out[3] = alpha;
 				if (nstops == 0)
 					return;
-				float t = m_gradient_orientation == 1 ? (px - x) / w : (py - y) / h;
+				float t = m_gradient_orientation == 2 ? (px - x) / grad_span : (py - y) / grad_span;
 				t = std::min(1.0f, std::max(0.0f, t));
 				const float scaled = t * (float)(nstops - 1);
 				size_t i = std::min((size_t)scaled, nstops - 2);
@@ -979,9 +1032,9 @@ void gEGLDC::executeRectangle(const gOpcode* op) {
 					pushQuad(x0, y0, x1, y1);
 					return;
 				}
-				const bool horiz = m_gradient_orientation == 1;
+				const bool horiz = m_gradient_orientation == 2;
 				const float lo = horiz ? x0 : y0, hi = horiz ? x1 : y1;
-				const float origin = horiz ? x : y, span = horiz ? w : h;
+				const float origin = horiz ? x : y, span = grad_span;
 				float prev = lo;
 				for (size_t s = 1; s + 1 <= nstops - 1; ++s) {
 					float b = origin + span * (float)s / (float)(nstops - 1);
@@ -1074,7 +1127,7 @@ void gEGLDC::executeRectangle(const gOpcode* op) {
 							}
 							setGlScissor(cr);
 							m_advanced_shader.drawAdvancedRect(x, y, w, h, m_radius, m_radius_edges, m_gradient_colors, m_gradient_orientation, grad_alphablend, alpha, m_background_color_rgb,
-															   m_border_width, m_border_color, coverage_alpha, q);
+															   m_border_width, m_border_color, coverage_alpha, q, grad_span);
 						}
 					}
 				};
@@ -1082,10 +1135,10 @@ void gEGLDC::executeRectangle(const gOpcode* op) {
 					setAlphaBlendMode(true);
 					cornerPass(false);
 				} else {
-					glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
+					rawBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
 					cornerPass(true);
 					glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
-					glBlendFuncSeparate(GL_ZERO, GL_ONE, GL_ONE, GL_ONE);
+					rawBlendFunc(GL_ZERO, GL_ONE, GL_ONE, GL_ONE);
 					cornerPass(false);
 					glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 					setAlphaBlendMode(true);
@@ -1106,11 +1159,11 @@ void gEGLDC::executeRectangle(const gOpcode* op) {
 			} else {
 				// Pass 1: shader alpha = coverage. rgb = c*cov + dst*(1-cov),
 				// dst alpha *= (1-cov).
-				glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
+				rawBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
 				drawPass(true);
 				// Pass 2, alpha only: shader alpha = a*cov, added on top.
 				glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
-				glBlendFuncSeparate(GL_ZERO, GL_ONE, GL_ONE, GL_ONE);
+				rawBlendFunc(GL_ZERO, GL_ONE, GL_ONE, GL_ONE);
 				drawPass(false);
 				glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 				setAlphaBlendMode(true);
@@ -1356,9 +1409,19 @@ void gEGLDC::executeBlit(const gOpcode* opcode) {
 		flushBlitBatch();
 	m_texture_manager.processDeletions();
 
+	// ENIGMA_TEX_TRACE=1: log where on screen each blit that needs a NEW texture is drawn (which widget keeps
+	// creating textures while scrolling). Off by default.
+	static const bool s_tex_trace = getenv("ENIGMA_TEX_TRACE") != nullptr;
+	const bool tex_was_new = s_tex_trace && op->pixmap->surface && op->pixmap->surface->gl_texture_id == 0;
 	GLuint tex_id = m_texture_manager.getTexture(op->pixmap);
+	if (tex_was_new)
+		eDebug("[gEGLDC] new texture for blit: pixmap %p surface %p %dx%d bpp=%d drawn at %d,%d size %dx%d flags=0x%x",
+			(void*)op->pixmap, (void*)op->pixmap->surface, op->pixmap->surface->x, op->pixmap->surface->y, op->pixmap->surface->bpp,
+			op->position.left(), op->position.top(), op->position.width(), op->position.height(), (unsigned)op->flags);
 	if (tex_id == 0)
 		return;
+	if (op->flags & gPixmap::blitPreloadTexture)
+		return; // only wanted the texture created ahead of the paint that will draw it
 
 	// Replicate gPixmap::blit()'s (gpixmap.cpp) own position/size resolution
 	// exactly - that CPU function is this codebase's ground truth for what
@@ -2098,7 +2161,7 @@ void gEGLDC::clearWindowSurfaceTransparent() {
 	if (!s_enabled)
 		return;
 	glBindFramebuffer(GL_FRAMEBUFFER, 0);
-	glScissor(0, 0, m_phys_width, m_phys_height);
+	glScissorCached(0, 0, m_phys_width, m_phys_height);
 	glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
 	// Clear + present enough times to cover every buffer of the swap chain.
 	for (int i = 0; i < 3; ++i) {
@@ -2627,9 +2690,6 @@ gEGLDC::gEGLDC(INativeWindowProvider* window_provider, int width, int height) : 
 		}
 		width = xres;
 		height = yres;
-#ifdef DREAMNEXTGEN
-		window_provider = new AmlogicWindowProvider(width, height);
-#endif
 	}
 
 	m_window_provider = window_provider;
@@ -2998,7 +3058,7 @@ bool gEGLDC::gpuCopyPageContent(int from, int to) {
 	// with whatever rect the last opcode drawn set - reset it to the full
 	// surface first or this copy would silently only cover a leftover
 	// unrelated widget's clip rect instead of the whole page.
-	glScissor(0, 0, m_phys_width, m_phys_height);
+	glScissorCached(0, 0, m_phys_width, m_phys_height);
 	glBlitFramebuffer(0, 0, m_phys_width, m_phys_height, 0, 0, m_phys_width, m_phys_height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
 	return true;
 #else
@@ -3068,11 +3128,49 @@ void gEGLDC::serviceOsdCapture() {
 	// bound explicitly so the readback never depends on that.
 	glBindFramebuffer(GL_FRAMEBUFFER, m_use_shadow_fbo ? m_shadow_fbo : 0);
 
+	// The web layer (HbbTV browser) is drawn straight into the window surface by flip(), never into the
+	// shadow framebuffer, so reading the shadow alone would leave it out of the grab. Compose it over a
+	// scratch copy of the shadow and read that instead; the shadow itself stays untouched.
+	GLuint scratch_tex = 0, scratch_fbo = 0;
+	if (m_use_shadow_fbo && !m_straight_alpha_present && m_web_overlay.sync()) {
+		glGenTextures(1, &scratch_tex);
+		glBindTexture(GL_TEXTURE_2D, scratch_tex);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, width, height); // reads the bound shadow framebuffer
+		glBindTexture(GL_TEXTURE_2D, 0);
+		glGenFramebuffers(1, &scratch_fbo);
+		glBindFramebuffer(GL_FRAMEBUFFER, scratch_fbo);
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, scratch_tex, 0);
+		if (glGetError() == GL_NO_ERROR && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
+			glScissorCached(0, 0, m_phys_width, m_phys_height);
+			glViewport(0, 0, m_phys_width, m_phys_height);
+			m_web_overlay.draw(m_width, m_height);
+			invalidateGlStateCache();
+			glEnable(GL_BLEND);
+			applyViewport();
+		} else {
+			eDebug("[gEGLDC] OSD capture: scratch framebuffer failed - grab without the web layer");
+			glBindFramebuffer(GL_FRAMEBUFFER, m_shadow_fbo);
+			glDeleteFramebuffers(1, &scratch_fbo);
+			glDeleteTextures(1, &scratch_tex);
+			scratch_fbo = scratch_tex = 0;
+		}
+	}
+
 	std::vector<uint8_t> pixels((size_t)width * (size_t)height * 4U);
 	glPixelStorei(GL_PACK_ALIGNMENT, 4);
 	glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
 
 	GLenum err = glGetError();
+	if (scratch_fbo) {
+		glBindFramebuffer(GL_FRAMEBUFFER, m_shadow_fbo);
+		glDeleteFramebuffers(1, &scratch_fbo);
+		glDeleteTextures(1, &scratch_tex);
+	}
 	if (err != GL_NO_ERROR) {
 		eDebug("[gEGLDC] OSD capture readback failed: 0x%x", err);
 		m_osd_capture.fail();
@@ -3621,7 +3719,7 @@ void gEGLDC::updateToneControl()
 // Copies the surface currently bound as framebuffer 0 (this frame's finished OSD) into the shadow
 // texture and leaves the shadow framebuffer bound.
 void gEGLDC::copySurfaceToShadow() {
-	glScissor(0, 0, m_phys_width, m_phys_height);
+	glScissorCached(0, 0, m_phys_width, m_phys_height);
 #ifdef HAVE_GLES3
 	if (gles::isGLES3()) {
 		glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
@@ -3642,7 +3740,7 @@ void gEGLDC::copySurfaceToShadow() {
 // Writes the whole shadow canvas into the surface bound as framebuffer 0 (raw copy, no blending) and
 // leaves the shadow framebuffer bound again. The same full-frame copy flip() does for shadow platforms.
 void gEGLDC::copyShadowToSurface() {
-	glScissor(0, 0, m_phys_width, m_phys_height);
+	glScissorCached(0, 0, m_phys_width, m_phys_height);
 #ifdef HAVE_GLES3
 	if (gles::isGLES3()) {
 		glBindFramebuffer(GL_READ_FRAMEBUFFER, m_shadow_fbo);
@@ -3673,9 +3771,10 @@ void gEGLDC::copyShadowToSurface() {
 // the shadow framebuffer. The caller presents the surface next.
 void gEGLDC::drawWebOverlay() {
 	glBindFramebuffer(GL_FRAMEBUFFER, 0);
-	glScissor(0, 0, m_phys_width, m_phys_height);
+	glScissorCached(0, 0, m_phys_width, m_phys_height);
 	glViewport(0, 0, m_phys_width, m_phys_height);
 	m_web_overlay.draw(m_width, m_height);
+	invalidateGlStateCache();
 	glEnable(GL_BLEND);
 	applyViewport();
 	glBindFramebuffer(GL_FRAMEBUFFER, m_shadow_fbo);
@@ -3717,6 +3816,44 @@ void gEGLDC::updateOverlayShadow(bool want) {
 }
 
 void gEGLDC::flip() {
+	invalidateGlStateCache(); // never trust cached GL state across a frame boundary (overlays, context loss)
+	// While the web layer (HbbTV) is shown, enigma2's own textures may use only part of the GPU heap. The texture manager keeps every
+	// texture until the driver runs out of memory - on a 256 MB heap shared with the browser it takes all that is free, and the
+	// browser, which cannot evict, then loses its tiles (black rectangles, an empty layer) until enigma2 is restarted and the cache is
+	// empty again. ENIGMA_WEB_TEX_BUDGET_MB (default 48, 0 = no limit). Before nextFrame(): what was drawn this frame stays.
+	// Outside HbbTV the manager's own soft budget (ENIGMA_TEX_BUDGET_MB, or learned from the first out-of-memory) applies instead.
+	// Either way at most a few textures are deleted per frame: the excess goes away gradually, not in one stall (nor inside the draw
+	// that hit the driver's limit, which is what made the UI hiccup).
+	size_t budget = m_texture_manager.softBudget();
+	const bool web_active = m_web_overlay_was_on || m_web_overlay.sessionOpen();
+	if (web_active) {
+		static const size_t web_budget = []() {
+			const char* e = getenv("ENIGMA_WEB_TEX_BUDGET_MB");
+			return (size_t)(e ? atoi(e) : 48) << 20;
+		}();
+		if (web_budget && (!budget || web_budget < budget))
+			budget = web_budget;
+	}
+	if (budget) {
+		const auto trim_t0 = std::chrono::steady_clock::now();
+		// Spare what the last few frames drew: those textures may still be read by frames in flight, and deleting one makes the
+		// driver wait for them - a stall of the whole frame while fast scrolling.
+		// Also bound the bytes released per frame: deleting cost grows with texture size, so a handful of large
+		// textures stalls a frame as much as dozens of small ones. The rest of the overage goes away next frame.
+		static const size_t kMaxTrimBytesPerFrame = 6u << 20;
+		const size_t live = m_texture_manager.liveBytes();
+		// Safety valve: if the live set is already well past the budget (uploads outpace the capped trim), stop limiting and
+		// catch up at once - a brief stall beats running into the driver's hard limit.
+		const bool far_over = live > budget + budget / 4;
+		const size_t frame_budget = (!far_over && live > budget && live - budget > kMaxTrimBytesPerFrame) ? live - kMaxTrimBytesPerFrame : budget;
+		const size_t freed = m_texture_manager.trimTo(frame_budget, m_texture_manager.trimCountFor(frame_budget, 6, 48), 4);
+		const double trim_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - trim_t0).count();
+		if (trim_ms > 8.0)
+			eDebug("[gEGLDC] slow texture trim: %.1fms, freed ~%.1fMB", trim_ms, freed / 1048576.0);
+		if (freed && web_active)
+			eDebug("[gEGLDC] web layer active: released %.1fMB of textures (budget %.0fMB, now ~%.1fMB)", freed / 1048576.0, budget / 1048576.0,
+				m_texture_manager.liveBytes() / 1048576.0);
+	}
 	// Defines "this frame" for the texture manager's LRU eviction.
 	m_texture_manager.nextFrame();
 	std::chrono::steady_clock::time_point prof_t0;
@@ -3736,6 +3873,7 @@ void gEGLDC::flip() {
 		// The web layer is composited as premultiplied "over" onto the finished frame, which only
 		// matches platforms whose compositor takes the OSD premultiplied (see gweb_overlay.h).
 		const bool overlay_on = !m_straight_alpha_present && m_web_overlay.sync();
+		m_web_overlay_was_on = overlay_on;
 		updateOverlayShadow(overlay_on);
 
 		// eglSwapBuffers() is only defined for window surfaces; a pixmap-surface
@@ -3851,7 +3989,7 @@ void gEGLDC::flip() {
 			// present nothing until unlocked.
 			if (!m_lock_cleared) {
 				glBindFramebuffer(GL_FRAMEBUFFER, 0);
-				glScissor(0, 0, m_phys_width, m_phys_height);
+				glScissorCached(0, 0, m_phys_width, m_phys_height);
 				glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
 				glClear(GL_COLOR_BUFFER_BIT);
 				eglSwapBuffers(m_egl_display, m_egl_surfaces[0]);
@@ -3932,7 +4070,7 @@ void gEGLDC::flip() {
 					// real hardware even at stride 2).
 					glBindFramebuffer(GL_READ_FRAMEBUFFER, m_shadow_fbo);
 					glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-					glScissor(0, 0, m_phys_width, m_phys_height);
+					glScissorCached(0, 0, m_phys_width, m_phys_height);
 					if (m_blit_invalidate) {
 						const GLenum att = GL_COLOR;
 						glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &att);
@@ -3961,7 +4099,7 @@ void gEGLDC::flip() {
 					0.0f, 0.0f, 0.0f, 1.0f,  0.0f, h,    0.0f, 0.0f,  w, 0.0f, 1.0f, 1.0f,
 					w,    0.0f, 1.0f, 1.0f,  0.0f, h,    0.0f, 0.0f,  w, h,    1.0f, 0.0f};
 				glBindFramebuffer(GL_FRAMEBUFFER, 0);
-				glScissor(0, 0, m_phys_width, m_phys_height);
+				glScissorCached(0, 0, m_phys_width, m_phys_height);
 				glViewport(0, 0, m_phys_width, m_phys_height); // the shadow canvas already sits in the overscan rectangle
 				glDisable(GL_BLEND);
 				// A compositor that blends straight alpha would multiply the

@@ -2,6 +2,7 @@ from xml.etree.ElementTree import fromstring
 
 from gettext import dgettext
 from os.path import getmtime, join as pathjoin
+from enigma import eTimer
 from skin import findSkinScreen, parameters  # noqa: F401  used in <item conditional="..."> to check if a screen name is available in the skin
 
 from Components.config import ConfigBoolean, ConfigNothing, ConfigSelection, config
@@ -15,6 +16,16 @@ from Tools.Directories import SCOPE_PLUGINS, SCOPE_SKIN, fileReadXML, resolveFil
 
 domSetups = {}
 setupModTimes = {}
+evalCodes = {}
+
+
+def evalCode(expression):
+	# createSetup() runs again on every change of a selection/boolean item and evaluates the expressions of every item of
+	# the screen. Compile each expression only once; eval(evalCode(x)) behaves like eval(x) in the calling frame.
+	code = evalCodes.get(expression)
+	if code is None:
+		code = evalCodes[expression] = compile(expression.lstrip(" \t"), "<setup>", "eval")  # eval() skips leading blanks, compile() does not
+	return code
 
 
 class Setup(ConfigListScreen, Screen, HelpableScreen):
@@ -111,7 +122,7 @@ class Setup(ConfigListScreen, Screen, HelpableScreen):
 		else:
 			itemText = indent + (_(x) if (x := element.get("text")) else "* fix me *")
 			itemDescription = _(x) if (x := element.get("description")) else ""
-		item = element.text and eval(element.text) or ""
+		item = element.text and eval(evalCode(element.text)) or ""
 		if item == "":
 			self.list.append((self.formatItemText(itemText),))  # Add the comment line to the config list.
 		elif not isinstance(item, ConfigNothing):
@@ -143,14 +154,14 @@ class Setup(ConfigListScreen, Screen, HelpableScreen):
 				if negate:
 					require = require[1:]
 				if require.startswith("config."):
-					item = eval(require)
+					item = eval(evalCode(require))
 					result = bool(item.value and item.value not in ("0", "Disable", "disable", "False", "false", "No", "no", "Off", "off"))
 				else:
 					result = bool(SystemInfo.get(require, False))
 				if require and negate == result:  # The item requirements are not met.
 					return False
 		conditional = element.get("conditional")
-		return not conditional or eval(conditional)
+		return not conditional or eval(evalCode(conditional))
 
 	def layoutFinished(self):
 		if not self["config"]:
@@ -194,6 +205,8 @@ class Setup(ConfigListScreen, Screen, HelpableScreen):
 
 
 class SetupSummary(ScreenSummary):
+	UPDATE_DELAY = 150  # ms, see selectionChanged()
+
 	def __init__(self, session, parent):
 		ScreenSummary.__init__(self, session, parent=parent)
 		self["entry"] = StaticText("")  # DEBUG: Proposed for new summary screens.
@@ -201,6 +214,9 @@ class SetupSummary(ScreenSummary):
 		self["SetupTitle"] = StaticText(parent.getTitle())
 		self["SetupEntry"] = StaticText("")
 		self["SetupValue"] = StaticText("")
+		self.updatePending = False
+		self.updateTimer = eTimer()
+		self.updateTimer.callback.append(self.updateTimerFired)
 		if self.addWatcher not in self.onShow:
 			self.onShow.append(self.addWatcher)
 		if self.removeWatcher not in self.onHide:
@@ -218,8 +234,24 @@ class SetupSummary(ScreenSummary):
 			self.parent.onChangedEntry.remove(self.selectionChanged)
 		if self.selectionChanged in self.parent["config"].onSelectionChanged:
 			self.parent["config"].onSelectionChanged.remove(self.selectionChanged)
+		self.updateTimer.stop()
+		self.updatePending = False
 
 	def selectionChanged(self):
+		# Redrawing the front panel display delays the next step of the list. While the cursor keeps moving
+		# faster than UPDATE_DELAY it is updated for the first step and again once the cursor has come to rest.
+		if self.updateTimer.isActive():
+			self.updatePending = True
+		else:
+			self.updateTexts()
+		self.updateTimer.start(self.UPDATE_DELAY, True)
+
+	def updateTimerFired(self):
+		if self.updatePending:
+			self.updateTexts()
+
+	def updateTexts(self):
+		self.updatePending = False
 		self["entry"].text = self.parent.getCurrentEntry()  # DEBUG: Proposed for new summary screens.
 		self["value"].text = self.parent.getCurrentValue()  # DEBUG: Proposed for new summary screens.
 		self["SetupEntry"].text = self.parent.getCurrentEntry()

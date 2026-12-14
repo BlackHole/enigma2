@@ -1,7 +1,7 @@
 from Components.GUIComponent import GUIComponent
-from skin import parseColor, parseFont, parseScale, applySkinFactor
+from skin import parseColor, parseFont, parseScale, applySkinFactor, serviceListTemplates
 
-from enigma import eListboxServiceContent, eListbox, eServiceCenter, eServiceReference, gFont, eRect, eSize
+from enigma import eListboxServiceContent, eListboxServiceTemplateContent, eListbox, eServiceCenter, eServiceReference, gFont, eRect, eSize
 from Tools.LoadPixmap import LoadPixmap
 # from Tools.TextBoundary import getTextBoundarySize
 
@@ -24,10 +24,13 @@ class ServiceList(GUIComponent):
 	MODE_NORMAL = 0
 	MODE_FAVOURITES = 1
 
+	def createContent(self):
+		return eListboxServiceContent()
+
 	def __init__(self, serviceList):
 		self.serviceList = serviceList
 		GUIComponent.__init__(self)
-		self.l = eListboxServiceContent()  # noqa: E741
+		self.l = self.createContent()  # noqa: E741
 
 		pic = LoadPixmap(cached=True, path=resolveFilename(SCOPE_CURRENT_SKIN, "icons/folder.png"))
 		pic and self.l.setPixmap(self.l.picFolder, pic)
@@ -101,92 +104,43 @@ class ServiceList(GUIComponent):
 		self.onSelectionChanged = []
 
 	def applySkin(self, desktop, parent):
-		def foregroundColorMarked(value):
-			self.l.setColor(eListboxServiceContent.markedForeground, parseColor(value))
-
-		def foregroundColorMarkedSelected(value):
-			self.l.setColor(eListboxServiceContent.markedForegroundSelected, parseColor(value))
-
-		def backgroundColorMarked(value):
-			self.l.setColor(eListboxServiceContent.markedBackground, parseColor(value))
-
-		def backgroundColorMarkedSelected(value):
-			self.l.setColor(eListboxServiceContent.markedBackgroundSelected, parseColor(value))
-
-		def foregroundColorServiceNotAvail(value):
-			self.l.setColor(eListboxServiceContent.serviceNotAvail, parseColor(value))
-
-		def foregroundColorServiceSelected(value):
-			self.l.setColor(eListboxServiceContent.serviceSelected, parseColor(value))
-
-		def foregroundColorEvent(value):
-			self.l.setColor(eListboxServiceContent.eventForeground, parseColor(value))
-
-		def foregroundColorNextEvent(value):
-			self.l.setColor(eListboxServiceContent.eventNextForeground, parseColor(value))
-
-		def foregroundColorEventRemaining(value):
-			self.l.setColor(eListboxServiceContent.eventRemainingForeground, parseColor(value))
-
-		def colorServiceDescription(value):
-			self.l.setColor(eListboxServiceContent.eventForeground, parseColor(value))
-
-		def foregroundColorEventSelected(value):
-			self.l.setColor(eListboxServiceContent.eventForegroundSelected, parseColor(value))
-
-		def foregroundColorEventNextSelected(value):
-			self.l.setColor(eListboxServiceContent.eventNextForegroundSelected, parseColor(value))
-
-		def foregroundColorEventRemainingSelected(value):
-			self.l.setColor(eListboxServiceContent.eventRemainingForegroundSelected, parseColor(value))
-
-		def colorServiceDescriptionSelected(value):
-			self.l.setColor(eListboxServiceContent.eventForegroundSelected, parseColor(value))
-
-		def foregroundColorEventborder(value):
-			self.l.setColor(eListboxServiceContent.eventborderForeground, parseColor(value))
-
-		def foregroundColorEventborderSelected(value):
-			self.l.setColor(eListboxServiceContent.eventborderForegroundSelected, parseColor(value))
-
-		def colorEventProgressbar(value):
-			self.l.setColor(eListboxServiceContent.serviceEventProgressbarColor, parseColor(value))
-
-		def colorEventProgressbarSelected(value):
-			self.l.setColor(eListboxServiceContent.serviceEventProgressbarColorSelected, parseColor(value))
-
-		def colorEventProgressbarBorder(value):
-			self.l.setColor(eListboxServiceContent.serviceEventProgressbarBorderColor, parseColor(value))
-
-		def colorEventProgressbarBorderSelected(value):
-			self.l.setColor(eListboxServiceContent.serviceEventProgressbarBorderColorSelected, parseColor(value))
-
-		def colorServiceRecorded(value):
-			self.l.setColor(eListboxServiceContent.serviceRecorded, parseColor(value))
-
-		def colorFallbackItem(value):
-			self.l.setColor(eListboxServiceContent.serviceItemFallback, parseColor(value))
-
-		def colorServiceSelectedFallback(value):
-			self.l.setColor(eListboxServiceContent.serviceSelectedFallback, parseColor(value))
-
-		def colorServiceDescriptionFallback(value):
-			self.l.setColor(eListboxServiceContent.eventForegroundFallback, parseColor(value))
-
-		def colorServiceDescriptionSelectedFallback(value):
-			self.l.setColor(eListboxServiceContent.eventForegroundSelectedFallback, parseColor(value))
-
-		def colorServiceNextDescriptionFallback(value):
-			self.l.setColor(eListboxServiceContent.eventNextForegroundFallback, parseColor(value))
-
-		def colorServiceNextDescriptionSelectedFallback(value):
-			self.l.setColor(eListboxServiceContent.eventNextForegroundSelectedFallback, parseColor(value))
-
-		def colorServiceRemainingDescriptionFallback(value):
-			self.l.setColor(eListboxServiceContent.eventRemainingForegroundFallback, parseColor(value))
-
-		def colorServiceRemainingDescriptionSelectedFallback(value):
-			self.l.setColor(eListboxServiceContent.eventRemainingForegroundSelectedFallback, parseColor(value))
+		colors = {  # skin attribute: service list color
+			"foregroundColorMarked": eListboxServiceContent.markedForeground,
+			"foregroundColorMarkedSelected": eListboxServiceContent.markedForegroundSelected,
+			"backgroundColorMarked": eListboxServiceContent.markedBackground,
+			"backgroundColorMarkedSelected": eListboxServiceContent.markedBackgroundSelected,
+			"foregroundColorServiceNotAvail": eListboxServiceContent.serviceNotAvail,
+			"foregroundColorEvent": eListboxServiceContent.eventForeground,
+			"foregroundColorNextEvent": eListboxServiceContent.eventNextForeground,
+			"foregroundColorEventRemaining": eListboxServiceContent.eventRemainingForeground,
+			"colorServiceDescription": eListboxServiceContent.eventForeground,
+			"foregroundColorEventSelected": eListboxServiceContent.eventForegroundSelected,
+			"foregroundColorEventNextSelected": eListboxServiceContent.eventNextForegroundSelected,
+			"foregroundColorEventRemainingSelected": eListboxServiceContent.eventRemainingForegroundSelected,
+			"colorServiceDescriptionSelected": eListboxServiceContent.eventForegroundSelected,
+			"foregroundColorEventborder": eListboxServiceContent.eventborderForeground,
+			"foregroundColorEventborderSelected": eListboxServiceContent.eventborderForegroundSelected,
+			"colorEventProgressbar": eListboxServiceContent.serviceEventProgressbarColor,
+			"colorEventProgressbarSelected": eListboxServiceContent.serviceEventProgressbarColorSelected,
+			"colorEventProgressbarBorder": eListboxServiceContent.serviceEventProgressbarBorderColor,
+			"colorEventProgressbarBorderSelected": eListboxServiceContent.serviceEventProgressbarBorderColorSelected,
+			"colorServiceRecorded": eListboxServiceContent.serviceRecorded,
+			"colorFallbackItem": eListboxServiceContent.serviceItemFallback,
+			"colorServiceSelectedFallback": eListboxServiceContent.serviceSelectedFallback,
+			"colorServiceDescriptionFallback": eListboxServiceContent.eventForegroundFallback,
+			"colorServiceDescriptionSelectedFallback": eListboxServiceContent.eventForegroundSelectedFallback,
+			"colorServiceNextDescriptionFallback": eListboxServiceContent.eventNextForegroundFallback,
+			"colorServiceNextDescriptionSelectedFallback": eListboxServiceContent.eventNextForegroundSelectedFallback,
+			"colorServiceRemainingDescriptionFallback": eListboxServiceContent.eventRemainingForegroundFallback,
+			"colorServiceRemainingDescriptionSelectedFallback": eListboxServiceContent.eventRemainingForegroundSelectedFallback,
+		}
+		sizes = {  # skin attribute: service list function that takes a scaled size
+			"progressbarHeight": self.l.setProgressbarHeight,
+			"progressbarBorderWidth": self.l.setProgressbarBorderWidth,
+			"nonplayableMargins": self.l.setNonplayableMargins,
+			"itemsDistances": self.l.setItemsDistances,
+			"piconMargin": self.l.setPiconMargin,
+		}
 
 		def picServiceEventProgressbar(value):
 			pic = LoadPixmap(resolveFilename(SCOPE_CURRENT_SKIN, value))
@@ -201,9 +155,8 @@ class ServiceList(GUIComponent):
 			font = parseFont(value, parent.scale)
 			self.ServiceInfoFontName = font.family
 			self.ServiceInfoFontSize = font.pointSize
-			font = parseFont(value, ((5, 6), (1, 1)))
 			self.ServiceNextInfoFontName = font.family
-			self.ServiceNextInfoFontSize = font.pointSize
+			self.ServiceNextInfoFontSize = font.pointSize * 5 // 6  # the next event is shown 5/6 the size of the current event
 
 		def serviceRemainingInfoFont(value):
 			font = parseFont(value, parent.scale)
@@ -215,12 +168,6 @@ class ServiceList(GUIComponent):
 			self.ServiceNumberFontName = font.family
 			self.ServiceNumberFontSize = font.pointSize
 
-		def progressbarHeight(value):
-			self.l.setProgressbarHeight(parseScale(value))
-
-		def progressbarBorderWidth(value):
-			self.l.setProgressbarBorderWidth(parseScale(value))
-
 		def progressBarWidth(value):
 			self.progressBarWidth = parseScale(value)
 
@@ -230,17 +177,9 @@ class ServiceList(GUIComponent):
 		def fieldMargins(value):
 			self.fieldMargins = parseScale(value)
 
-		def nonplayableMargins(value):
-			self.l.setNonplayableMargins(parseScale(value))
-
-		def itemsDistances(value):
-			self.l.setItemsDistances(parseScale(value))
-
-		def piconMargin(value):
-			self.l.setPiconMargin(parseScale(value))
-
 		def sidesMargin(value):
 			self.sidesMargin = parseScale(value)
+			self.l.setSidesMargin(self.sidesMargin)
 
 		def textSeparator(value):
 			self.l.setTextSeparator(value)
@@ -270,9 +209,14 @@ class ServiceList(GUIComponent):
 
 		for (attrib, value) in sorted(self.skinAttributes, key=lambda x: 0 if x[0] == "itemHeight" else 1):
 			try:
-				locals().get(attrib)(value)
+				if attrib in colors:
+					self.l.setColor(colors[attrib], parseColor(value))
+				elif attrib in sizes:
+					sizes[attrib](parseScale(value))
+				else:
+					locals().get(attrib)(value)
 				self.skinAttributes.remove((attrib, value))
-			except:
+			except Exception:
 				pass
 		rc = GUIComponent.applySkin(self, desktop, parent)
 		self.listHeight = self.instance.size().height()
@@ -294,6 +238,17 @@ class ServiceList(GUIComponent):
 		for x in self.onSelectionChanged:
 			x()
 
+	def _lastRootFirst(self, bouquets):
+		"""The bouquets with the one of the saved root (the bouquet of the last zap in the channel list) first. A service that is in
+		several bouquets was otherwise found in the first of them that has it: when the service was not in the list that is
+		shown (live TV played again after a movie), the channel list came back on another bouquet than the one it was played from."""
+		lastroot = getattr(self.serviceList, "lastroot", None)
+		path = [x for x in (lastroot.value if lastroot is not None else "").split(";") if x]
+		if not path:
+			return bouquets
+		last = eServiceReference(path[-1])
+		return sorted(bouquets, key=lambda bouquet: bouquet[1] != last)  # stable: the others keep their order
+
 	def setCurrent(self, ref, adjust=True):
 		if self.l.setCurrent(ref):
 			return None
@@ -307,23 +262,27 @@ class ServiceList(GUIComponent):
 				if not isRadio:
 					self.serviceList.setModeTv()
 					revert_tv_root = self.getRoot()
-					bouquets = self.serviceList.getBouquetList()
+					bouquets = self._lastRootFirst(self.serviceList.getBouquetList())
 					for bouquet in bouquets:
 						self.serviceList.enterUserbouquet(bouquet[1])
 						if self.l.setCurrent(ref):
+							print("[servicelist] service found in userbouquet", bouquet[0])
 							config.servicelist.lastmode.save()
 							self.serviceList.saveChannel(ref)
+							self.serviceList.saveRoot()  # the bouquet of the service goes with it, else the saved root is the old one: after a restart the service is not in the channel list that is shown, and the EPG opens on the wrong bouquet
 							return True
 					self.serviceList.enterUserbouquet(revert_tv_root)
 				else:
 					self.serviceList.setModeRadio()
 					revert_radio_root = self.getRoot()
-					bouquets = self.serviceList.getBouquetList()
+					bouquets = self._lastRootFirst(self.serviceList.getBouquetList())
 					for bouquet in bouquets:
 						self.serviceList.enterUserbouquet(bouquet[1])
 						if self.l.setCurrent(ref):
+							print("[servicelist] service found in userbouquet", bouquet[0])
 							config.servicelist.lastmode.save()
 							self.serviceList.saveChannel(ref)
+							self.serviceList.saveRoot()  # see above
 							return True
 					self.serviceList.enterUserbouquet(revert_radio_root)
 				print("[servicelist] service not found in any userbouquets")
@@ -551,3 +510,115 @@ class ServiceList(GUIComponent):
 	def selectionEnabled(self, enabled):
 		if self.instance is not None:
 			self.instance.setSelectionEnable(enabled)
+
+
+class TemplatedServiceList(ServiceList):
+	"""Service list whose rows are designed by the skin, see doc/SERVICELIST_TEMPLATES.md.
+
+	Only used when the skin defines <servicelisttemplates> and the user did not select the classic
+	list; everything but the painting is shared with the classic ServiceList."""
+	TEMPLATE_BY_TWOLINES = ("single", "double", "double_next")
+
+	def createContent(self):
+		return eListboxServiceTemplateContent()
+
+	def __init__(self, serviceList):
+		ServiceList.__init__(self, serviceList)
+		self.templateName = None
+		self.curItemHeight = self.ItemHeight
+
+	def loadTemplates(self):
+		self.l.clearTemplates()
+		for style in serviceListTemplates["styles"].values():
+			self.l.setStyle(style)
+		for template in serviceListTemplates["templates"].values():
+			self.l.addTemplate(template)
+
+	def getTemplateName(self):
+		templates = serviceListTemplates["templates"]
+		wanted = config.usage.servicelist_template.value
+		if wanted in templates:
+			return wanted
+		twoLines = int(config.usage.servicelist_twolines.value)
+		name = self.TEMPLATE_BY_TWOLINES[twoLines] if twoLines < len(self.TEMPLATE_BY_TWOLINES) else None
+		if name not in templates:
+			name = next(iter(templates))
+		return name
+
+	def applySkin(self, desktop, parent):
+		self.loadTemplates()
+		return ServiceList.applySkin(self, desktop, parent)
+
+	def setFontsize(self):
+		ServiceList.setFontsize(self)
+		usage = config.usage
+		for group, delta in ((0, usage.servicename_fontsize.value), (1, usage.servicenum_fontsize.value), (2, usage.serviceinfo_fontsize.value), (3, usage.serviceinfo_fontsize.value), (4, usage.serviceinfo_fontsize.value)):
+			self.l.setFontDelta(group, delta)
+
+	def setFlags(self):
+		usage = config.usage
+		setFlag = self.l.setFlag
+		setFlag("cfg.numbers", bool(usage.show_channel_numbers_in_servicelist.value))
+		setFlag("cfg.picons", bool(usage.service_icon_enable.value))
+		for key, option in (("type", usage.servicetype_icon_mode), ("crypto", usage.crypto_icon_mode), ("rec", usage.record_indicator_mode)):
+			setFlag("cfg.%sLeft" % key, option.value == "1")
+			setFlag("cfg.%sRight" % key, option.value == "2")
+		setFlag("cfg.recColor", usage.record_indicator_mode.value == "3")
+		setFlag("cfg.typeAny", usage.servicetype_icon_mode.value != "0")
+		setFlag("cfg.cryptoAny", usage.crypto_icon_mode.value != "0")
+		progress = usage.show_event_progress_in_servicelist.value
+		for mode in ("barleft", "barright", "percleft", "percright"):
+			setFlag("cfg." + mode, progress == mode)
+		setFlag("cfg.bar", progress.startswith("bar"))
+		setFlag("cfg.percent", progress.startswith("perc"))
+		column = int(usage.servicelist_column.value)
+		setFlag("cfg.column", column > 0)
+		self.l.setParam("column", column)  # width="@column" in a template
+		setFlag("cfg.altNumbering", bool(usage.alternative_number_mode.value))
+
+	def setItemsPerPage(self):
+		name = self.templateName or self.getTemplateName()
+		cell = self.l.getTemplateItemHeight(name) or self.ItemHeight
+		self.two_lines_val = int(config.usage.servicelist_twolines.value)  # still read by other code
+		if self.l.getTemplateOrientation(name) == eListbox.orVertical:
+			itemHeight = cell
+			numberOfRows = config.usage.serviceitems_per_page.value
+			if numberOfRows > 0:
+				itemHeight = self.listHeight // max(1, numberOfRows // max(1, self.l.getTemplateRows(name)))
+			itemHeight = max(1, itemHeight)
+			self.instance.resize(eSize(self.listWidth, self.listHeightOrig // itemHeight * itemHeight))
+		else:  # horizontal list or grid: the template defines the size of a cell
+			itemHeight = cell
+		self.curItemHeight = itemHeight
+		self.l.setItemHeight(itemHeight)
+
+	def getSelectionPosition(self):
+		itemHeight = self.curItemHeight
+		rowsPerPage = max(1, self.listHeight // itemHeight)
+		index = self.getCurrentIndex() % rowsPerPage
+		sely = self.instance.position().y() + itemHeight * index
+		if sely >= self.instance.position().y() + self.listHeight:
+			sely -= self.listHeight
+		return self.listWidth + self.instance.position().x(), sely
+
+	def setMode(self, mode):
+		self.mode = mode
+		self.templateName = self.getTemplateName()
+		self.l.setTemplate(self.templateName)
+		self.setItemsPerPage()
+		self.l.setTextTime(_("%d min"))
+		self.l.setHideNumberMarker(config.usage.hide_number_markers.value)
+		self.l.setChannelNumbersVisible(config.usage.show_channel_numbers_in_servicelist.value)
+		self.l.setAlternativeNumberingMode(config.usage.alternative_number_mode.value)
+		self.l.setRecordIndicatorMode(int(config.usage.record_indicator_mode.value))
+		self.l.setGetPiconNameFunc(getPiconName if config.usage.service_icon_enable.value else None)
+		self.setFontsize()
+		self.setFlags()
+		self.l.invalidateRows()
+
+
+def createServiceList(serviceList):
+	"""Classic list unless the skin brings templates and the user asked for them (applied on GUI restart)."""
+	if serviceListTemplates["templates"] and config.usage.servicelist_template.value != "legacy":
+		return TemplatedServiceList(serviceList)
+	return ServiceList(serviceList)

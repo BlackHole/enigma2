@@ -426,7 +426,7 @@ public:
 
 		sGamma,
 		sVideoInfo,
-		sIsSoftCSA,			/* 1 if current service uses software descrambling */
+		sIsSoftCSA,			/* 1 if the dmxcsa kernel module descrambles the current service */
 
 		sHDRType,			/* 0=SDR 1=HDR10 2=HLG 3=HDR */
 
@@ -1020,6 +1020,10 @@ public:
 		 * there is no equivalent per-frame signal available, so this fires
 		 * once the pipeline first reaches PLAYING instead. */
 		evFirstFrame,
+
+		evDmxcsaDelayRaised, /* software descrambling: the playback delay grew for a late control word */
+		evDmxcsaDelayLimit, /* a control word came too late and the delay stays as it is */
+		evDmxcsaBadCw, /* a control word arrived that does not open this service */
 
 		evUser = 0x100
 	};

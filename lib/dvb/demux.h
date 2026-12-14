@@ -8,7 +8,6 @@
 #include <lib/dvb/idvb.h>
 #include <lib/dvb/idemux.h>
 #include <lib/dvb/pvrparse.h>
-#include <lib/service/iservicescrambled.h>
 #include "filepush.h"
 
 class eDVBDemux: public iDVBDemux
@@ -30,7 +29,7 @@ public:
 	RESULT createPESReader(eMainloop *context, ePtr<iDVBPESReader> &reader);
 	RESULT createScrambleMonitor(ePtr<iDVBScrambleMonitor> &monitor);
 	RESULT createBitrateCounter(ePtr<iDVBBitrateCounter> &counter);
-	RESULT createTSRecorder(ePtr<iDVBTSRecorder> &recorder, unsigned int packetsize = 188, bool streaming=false, bool sync_mode=false, bool is_streaming_output=false);
+	RESULT createTSRecorder(ePtr<iDVBTSRecorder> &recorder, unsigned int packetsize = 188, bool streaming=false);
 	RESULT getMPEGDecoder(ePtr<iTSMPEGDecoder> &reader, int index);
 	RESULT getSTC(pts_t &pts, int num);
 	RESULT getCADemuxID(uint8_t &id) { id = demux; return 0; }
@@ -168,24 +167,14 @@ public:
 	void stopSaveMetaInformation();
 	int getLastPTS(pts_t &pts);
 	int getFirstPTS(pts_t &pts);
-	void setTargetFD(int fd) { m_fd_dest = fd; }
+	void setTargetFD(int fd) { m_fd_dest = fd; m_dest_is_file = -1; }
 	void enableAccessPoints(bool enable) { m_ts_parser.enableAccessPoints(enable); }
-	void setDescrambler(ePtr<iServiceScrambled> serviceDescrambler) { m_serviceDescrambler = serviceDescrambler; };
-	void setDiscardOnTimeout(bool discard) { m_discard_on_timeout = discard; }
-	// See iDVBTSRecorder::setMonitorFD. Only eDVBRecordScrambledThread's
-	// writeData() actually feeds this; harmless (unused) elsewhere.
-	void setMonitorFD(int fd) { m_monitor_fd = fd; }
-	void setCountPID(int slot, int pid);
-	int getCountPID(int slot) { return m_count_pid[slot].load(std::memory_order_relaxed); }
-	uint64_t getCountedBytes(int slot) { return m_count_bytes[slot].load(std::memory_order_relaxed); }
-
-	// Virtual: wait for first data (only ScrambledThread actually waits)
-	virtual bool waitForFirstData(int /*timeout_ms*/) { return true; }
 
 protected:
 	int asyncWrite(int len);
 	/* override */ int writeData(int len);
 	/* override */ void flush();
+	int _syncWrite(int len, bool parse = true);
 
 	struct AsyncIO
 	{
@@ -204,20 +193,14 @@ protected:
 	eMPEGStreamParserTS m_ts_parser;
 	off_t m_current_offset;
 	int m_fd_dest;
+	int m_dest_is_file = -1; // -1 = not checked yet, see _syncWrite()
 	bool m_sync_mode;
-	bool m_discard_on_timeout;
 	typedef std::vector<AsyncIO> AsyncIOvector;
 	unsigned char* m_allocated_buffer;
 	AsyncIOvector m_aio;
 	AsyncIOvector::iterator m_current_buffer;
 	std::vector<int> m_buffer_use_histogram;
-	ePtr<iServiceScrambled> m_serviceDescrambler;
 	int m_aio_short_write_count = 0;
-	int m_monitor_fd = -1;
-	/* bytes of up to two PIDs, see iDVBTSRecorder::setCountPID: written by this thread, read by the main thread */
-	std::atomic<int> m_count_pid[2];
-	std::atomic<uint64_t> m_count_bytes[2];
-	void countPIDs(const unsigned char *buf, int len);
 };
 
 class eDVBRecordStreamThread: public eDVBRecordFileThread
@@ -227,42 +210,15 @@ public:
 
 protected:
 	int writeData(int len);
+	int syncWriteTo(const unsigned char *data, int len) const;
 	void flush();
-};
-
-// Note: flush() inherited from StreamThread (cancel behavior)
-class eDVBRecordScrambledThread: public eDVBRecordStreamThread
-{
-public:
-	eDVBRecordScrambledThread(int packetsize, int buffersize = -1, bool sync_mode = false, bool is_streaming = false);
-	~eDVBRecordScrambledThread();
-
-	// Wait for first data to be written (for decoder sync)
-	// Returns true if data arrived, false on timeout
-	/* override */ bool waitForFirstData(int timeout_ms);
-
-	// Reset the first-data flag (call before start() if reusing)
-	void resetFirstDataFlag();
-
-protected:
-	int writeData(int len);
-
-private:
-	unsigned char key[8];
-	uint32_t* ks;
-
-	// Synchronization for first data notification
-	pthread_mutex_t m_data_ready_mutex;
-	pthread_cond_t m_data_ready_cond;
-	bool m_first_data_written;
-	bool m_is_streaming;
 };
 
 class eDVBTSRecorder: public iDVBTSRecorder, public sigc::trackable
 {
 	DECLARE_REF(eDVBTSRecorder);
 public:
-	eDVBTSRecorder(eDVBDemux *demux, int packetsize, bool streaming, bool sync_mode = false, bool is_streaming_output = false);
+	eDVBTSRecorder(eDVBDemux *demux, int packetsize, bool streaming);
 	~eDVBTSRecorder();
 
 	RESULT setBufferSize(int size);
@@ -284,16 +240,7 @@ public:
 
 	RESULT connectEvent(const sigc::slot<void(int)> &event, ePtr<eConnection> &conn);
 
-	RESULT setDescrambler(ePtr<iServiceScrambled>);
-	void setDiscardOnTimeout(bool discard);
-	RESULT setMonitorFD(int fd) override;
-	RESULT setCountPID(int slot, int pid) override;
-	int getCountPID(int slot) override;
-	uint64_t getCountedBytes(int slot) override;
-
-	// Wait for first data to be written (for SoftDecoder sync)
-	bool waitForFirstData(int timeout_ms);
-	void setMinWrite(size_t size) override;
+	void setServiceFilter(int serviceId, int pmtPid, bool shared) override;
 private:
 	RESULT startPID(int pid);
 	void stopPID(int pid);

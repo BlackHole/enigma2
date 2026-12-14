@@ -29,6 +29,7 @@ fonts = {}  # Dictionary of predefined and skin defined font aliases.
 menus = {}  # Dictionary of images associated with menu entries.
 menuicons = {}  # Dictionary of icons associated with menu items.
 parameters = {}  # Dictionary of skin parameters used to modify code behavior.
+serviceListTemplates = {"styles": {}, "templates": {}}  # Skin defined row templates for the templated service list.
 screens = {}  # Dictionary of images associated with screen entries.
 setups = {}  # Dictionary of images associated with setup menus.
 switchPixmap = {}  # Dictionary of switch images.
@@ -81,6 +82,8 @@ def InitSkins(booting=True):
 	menus.clear()
 	menuicons.clear()
 	parameters.clear()
+	serviceListTemplates["styles"].clear()
+	serviceListTemplates["templates"].clear()
 	screens.clear()
 	setups.clear()
 	switchPixmap.clear()
@@ -433,6 +436,10 @@ def parseBoolean(attribute, value):
 	return value.lower() in ("1", attribute, "enabled", "on", "true", "yes")
 
 
+def parseCarouselFocus(value):  # The carousel slot (counted from 0) that holds the selection, "center" for the middle one (-1).
+	return -1 if value.lower() in ("center", "centre", "middle") else int(value)
+
+
 def parseParameter(s):
 	"""This function is responsible for parsing parameters in the skin, it can parse integers, floats, hex colors, hex integers, named colors, fonts and strings."""
 	if s[0] == "*":  # String.
@@ -464,6 +471,190 @@ def parseScale(s):
 			print("[Skin] parseScale: %s '%s': formula '%s' cannot be evaluated!" % (type(err).__name__, err, s))
 			val = 0
 	return val
+
+
+def parseServiceListTemplates(tag, scope, pathSkin):
+	"""Parse a <servicelisttemplates> element into dictionaries understood by eListboxServiceTemplateContent.
+
+	Styles are colour sets, templates describe the rows (and the items in a row) of a service list entry.
+	A template can inherit from an earlier one with base="name"; its own rows with an id replace the
+	inherited row with the same id, all others are appended."""
+	scale = ((1, 1), (1, 1))
+	styles = serviceListTemplates["styles"]
+	templates = serviceListTemplates["templates"]
+	colorKeys = ("fg", "fgSelected", "fgFallback", "fgSelectedFallback", "fgNotAvail", "fgRecorded", "fgMarked", "fgMarkedSelected", "border", "borderSelected")
+	fontGroups = {"name": 0, "number": 1, "info": 2, "next": 3, "remaining": 4, "custom1": 5, "custom2": 6, "custom3": 7}
+
+	def number(node, key, default=0):
+		value = node.attrib.get(key)
+		return parseScale(value) if value not in (None, "") else default
+
+	def parseItem(node):
+		a = node.attrib
+		itemType = a.get("type", "text")
+		item = {"type": itemType, "id": a.get("id", ""), "visible": a.get("visible", "")}
+		text = a.get("text")
+		if text is None:
+			text = "{number}" if itemType == "number" else "{name}" if itemType == "text" else ""
+		item["text"] = text
+		width = a.get("width", "auto").strip()
+		if width == "auto":
+			item["wmode"] = 1
+		elif width.startswith("*"):
+			item["wmode"] = 2
+			item["weight"] = int(width[1:] or 1)
+		elif width.startswith("@"):  # width taken from a runtime parameter, e.g. the column width
+			item["wmode"] = 3
+			item["param"] = width[1:]
+		else:
+			item["wmode"] = 0
+			item["width"] = parseScale(width)
+		for key in ("height", "margin", "min", "border", "lineHeight"):
+			if key in a:
+				item[key] = parseScale(a[key])
+		if "weight" in a:
+			item["weight"] = int(a["weight"])
+		if "align" in a:
+			item["align"] = a["align"]
+		if "valign" in a:
+			item["valign"] = a["valign"]
+		# members of a <stack>: alignment along the stack, alignment across it, take the remaining space
+		for key in ("stackAlign", "stackCross"):
+			if key in a:
+				item[key] = a[key].lower()
+		if "stackFill" in a:
+			item["stackFill"] = parseBoolean("stackFill", a["stackFill"])
+		if "pos" in a:
+			pos = [parseScale(x.strip()) for x in a["pos"].split(",")]
+			if len(pos) == 4:
+				item["pos"] = pos
+		if "font" in a:
+			font = parseFont(a["font"], scale)
+			item["font"] = font.family
+			item["fontSize"] = font.pointSize
+		if "fontGroup" in a:
+			item["fontGroup"] = fontGroups.get(a["fontGroup"], 0)
+		if "style" in a:
+			item["style"] = a["style"]
+		# rect: own colours, border and rounded corners ("8" or "8;top,left" like itemCornerRadius); any item: draw order
+		for key in ("color", "colorSelected", "borderColor", "borderColorSelected"):
+			if key in a:
+				item[key] = parseColor(a[key]).argb()
+		if "radius" in a:
+			item["radius"], item["edges"] = parseRadius(a["radius"])
+		if "z" in a:
+			item["z"] = int(a["z"])
+		# pixmap: static images from the skin
+		for key in ("src", "srcSelected"):
+			if key in a:
+				resolved = resolveFilename(scope, a[key], path_prefix=pathSkin)
+				if isfile(resolved):
+					item[key] = resolved
+				else:
+					print("[Skin] servicelisttemplates: pixmap '%s' (%s) not found!" % (a[key], resolved))
+		for key in ("ellipsis", "reserve", "keepAspect"):
+			if key in a:
+				item[key] = parseBoolean(key, a[key])
+		return item
+
+	def parseRow(node):
+		a = node.attrib
+		row = {"id": a.get("id", ""), "for": a.get("for", "service"), "visible": a.get("visible", ""), "items": [], "stacks": []}
+		# <item> and <stack> in document order; the items of a <stack> are kept in the row's item list, tagged with the stack
+		for child in node:
+			if child.tag == "item":
+				row["items"].append(parseItem(child))
+			elif child.tag == "stack":
+				stack = {"layout": child.attrib.get("layout", "horizontal"), "spacing": number(child, "spacing"), "visible": child.attrib.get("visible", "")}
+				if "pos" in child.attrib:
+					pos = [parseScale(x.strip()) for x in child.attrib["pos"].split(",")]
+					if len(pos) == 4:
+						stack["pos"] = pos
+				stackId = len(row["stacks"])
+				row["stacks"].append(stack)
+				for sub in child.findall("item"):
+					item = parseItem(sub)
+					item["stack"] = stackId
+					row["items"].append(item)
+		if "height" in a:
+			row["height"] = parseScale(a["height"])
+		if "weight" in a:
+			row["weight"] = int(a["weight"])
+		if "align" in a:
+			row["align"] = a["align"]
+		row["gap"] = number(node, "gap")
+		padding = [parseScale(x.strip()) for x in a.get("padding", "0").split(",")]
+		# padding="left,right" (one value: both sides) or padding="left,right,top,bottom"
+		row["padLeft"] = padding[0]
+		row["padRight"] = padding[1] if len(padding) > 1 else padding[0]
+		row["padTop"] = padding[2] if len(padding) > 2 else 0
+		row["padBottom"] = padding[3] if len(padding) > 3 else 0
+		return row
+
+	for style in tag.findall("styles/style"):
+		name = style.attrib.get("name")
+		if not name:
+			raise SkinError("Tag 'style' in 'servicelisttemplates' needs a name")
+		entry = {"name": name}
+		for key in colorKeys:
+			if key in style.attrib:
+				entry[key] = parseColor(style.attrib[key]).argb()
+		styles[name] = entry
+
+	for template in tag.findall("template"):
+		a = template.attrib
+		name = a.get("name")
+		if not name:
+			raise SkinError("Tag 'template' in 'servicelisttemplates' needs a name")
+		base = templates.get(a.get("base", ""))
+		entry = {"name": name, "title": a.get("title", name), "rows": []}
+		if base:
+			# "large" is derived from the own row count, so it is not inherited
+			entry.update({k: v for k, v in base.items() if k not in ("name", "title", "rows", "large")})
+			entry["rows"] = list(base["rows"])
+		# layout: "list" (vertical, default), "horizontal" or "grid"; the cell size is itemWidth x itemHeight
+		# spanMarkers="1": in a grid a marker takes a row of its own, as wide as the whole grid
+		for key in ("layout", "large", "spanMarkers"):
+			if key in a:
+				entry[key] = a[key]
+		for key in ("itemHeight", "itemWidth", "markerHeight"):
+			if key in a:
+				entry[key] = parseScale(a[key])
+		# listbox settings of the template, they replace the ones of the widget; what is not given is taken from the widget
+		for key in ("selectionZoom", "carouselZoom", "carouselCenterWidth", "carouselCenterHeight"):
+			if key in a:
+				entry[key] = parseScale(a[key]) if key.startswith("carouselCenter") else int(a[key])
+		if "carousel" in a:
+			entry["carousel"] = parseBoolean("carousel", a["carousel"])
+		if "carouselFocus" in a:
+			entry["carouselFocus"] = parseCarouselFocus(a["carouselFocus"])
+		# itemSpacing="x,y" (or one value for both): the gap between the tiles
+		if "itemSpacing" in a:
+			entry["spacingX"], entry["spacingY"] = parseSpacing(a["itemSpacing"])
+		# ...or each direction alone, itemSpacingX between the columns, itemSpacingY between the rows
+		if "itemSpacingX" in a:
+			entry["spacingX"] = parseScale(a["itemSpacingX"])
+		if "itemSpacingY" in a:
+			entry["spacingY"] = parseScale(a["itemSpacingY"])
+		for rowNode in template.findall("row"):
+			row = parseRow(rowNode)
+			for index, old in enumerate(entry["rows"]):
+				if row["id"] and old["id"] == row["id"]:
+					entry["rows"][index] = row
+					break
+			else:
+				entry["rows"].append(row)
+		serviceRows = len([x for x in entry["rows"] if x["for"] == "service"])
+		large = entry.get("large")
+		entry["large"] = (1 if serviceRows > 1 else 0) if large is None else parseBoolean("large", str(large))
+		# no itemHeight in the template: the itemHeight of the widget is used
+		templates[name] = entry
+
+
+def parseSpacing(s):
+	# "10" (both directions) or "10,20" (horizontal, vertical): the gap between the tiles of a listbox
+	parts = [parseScale(x.strip()) for x in str(s).split(",")]
+	return (parts[0], parts[0]) if len(parts) == 1 else (parts[0], parts[1])
 
 
 def mergeScale(s1, s2):
@@ -594,6 +785,15 @@ class AttributeParser:
 	def stack(self, value):  # This is a dummy method for the parser.
 		pass
 
+	def stackCross(self, value):  # Alignment across the stack direction: top/left, center, bottom/right.
+		crossAlign = {"top": 1, "left": 1, "center": 2, "bottom": 3, "right": 3}
+		if value.lower() not in crossAlign:
+			raise SkinError("Invalid stackCross value '%s', use top, left, center, bottom or right" % value)
+		self.guiObject.setStackCross(crossAlign[value.lower()])
+
+	def stackFill(self, value):
+		self.guiObject.setStackFill(int(parseBoolean("stackFill", value)))
+
 	def animationPaused(self, value):
 		pass
 
@@ -638,6 +838,20 @@ class AttributeParser:
 
 	def itemWidth(self, value):
 		self.guiObject.setItemWidth(self.applyHorizontalScale(parseScale(value)))
+
+	def itemSpacing(self, value):  # Gap between the tiles of a listbox: "10" for both directions or "10,20" (horizontal, vertical).
+		try:
+			x, y = parseSpacing(value)
+		except Exception:
+			print("[Skin] Error: Invalid itemSpacing '%s'!  Must be a pixel value such as '10' or '10,20'." % value)
+			return
+		self.guiObject.setItemSpacing(self.applyHorizontalScale(x), self.applyVerticalScale(y))
+
+	def itemSpacingX(self, value):  # Gap between the columns of a grid (the tiles of a horizontal list).
+		self.guiObject.setItemSpacingX(self.applyHorizontalScale(parseScale(value)))
+
+	def itemSpacingY(self, value):  # Gap between the rows of a grid (the tiles of a vertical list).
+		self.guiObject.setItemSpacingY(self.applyVerticalScale(parseScale(value)))
 
 	def itemCornerRadius(self, value):
 		radius, edgeValue = parseRadius(value)
@@ -772,6 +986,65 @@ class AttributeParser:
 		x, y = value.split(",")
 		self.guiObject.setTextOffset(ePoint(int(x) * self.scaleTuple[0][0] // self.scaleTuple[0][1], int(y) * self.scaleTuple[1][0] // self.scaleTuple[1][1]))
 
+	# Style of header entries of a listbox (ListHeader entries, the config HEADER element): non selectable section
+	# titles. Everything that is not given falls back to the normal item style.
+	def headerFont(self, value):
+		self.guiObject.setHeaderFont(parseFont(value, self.scaleTuple))
+
+	def headerForegroundColor(self, value):
+		self.guiObject.setHeaderForegroundColor(parseColor(value))
+
+	def headerBackgroundColor(self, value):
+		self.guiObject.setHeaderBackgroundColor(parseColor(value))
+
+	def headerLineColor(self, value):
+		self.guiObject.setHeaderLineColor(parseColor(value))
+
+	def headerLineThickness(self, value):
+		self.guiObject.setHeaderLineThickness(self.applyVerticalScale(parseScale(value)))
+
+	def headerLineStyle(self, value):  # "bottom" (default), "top", "split" (line on both sides of the title, like a service list marker) or "none"
+		try:
+			self.guiObject.setHeaderLineStyle({
+				"bottom": self.guiObject.headerLineBottom,
+				"top": self.guiObject.headerLineTop,
+				"split": self.guiObject.headerLineSplit,
+				"none": self.guiObject.headerLineNone
+			}[value])
+		except KeyError:
+			print("[Skin] Error: Invalid headerLineStyle '%s'!  Must be one of 'bottom', 'top', 'split' or 'none'." % value)
+
+	def headerLineMargin(self, value):  # Gap between the title and the line(s) of a "split" header.
+		self.guiObject.setHeaderLineMargin(self.applyHorizontalScale(parseScale(value)))
+
+	def headerHeight(self, value):  # Height of a header row, a vertical listbox lays out its rows with it.
+		self.guiObject.setHeaderHeight(self.applyVerticalScale(parseScale(value)))
+
+	def headerValign(self, value):
+		try:
+			self.guiObject.setHeaderVAlign({
+				"top": self.guiObject.alignTop,
+				"center": self.guiObject.alignCenter,
+				"bottom": self.guiObject.alignBottom
+			}[value])
+		except KeyError:
+			print("[Skin] Error: Invalid headerValign '%s'!  Must be one of 'top', 'center' or 'bottom'." % value)
+
+	def headerHalign(self, value):
+		try:
+			self.guiObject.setHeaderHAlign({
+				"left": self.guiObject.alignLeft,
+				"center": self.guiObject.alignCenter,
+				"right": self.guiObject.alignRight,
+				"block": self.guiObject.alignBlock
+			}[value])
+		except KeyError:
+			print("[Skin] Error: Invalid headerHalign '%s'!  Must be one of 'left', 'center', 'right' or 'block'." % value)
+
+	def headerTextOffset(self, value):
+		x, y = value.split(",")
+		self.guiObject.setHeaderTextOffset(ePoint(int(x) * self.scaleTuple[0][0] // self.scaleTuple[0][1], int(y) * self.scaleTuple[1][0] // self.scaleTuple[1][1]))
+
 	def flags(self, value):
 		flags = value.split(",")
 		for f in flags:
@@ -863,6 +1136,42 @@ class AttributeParser:
 	def enableWrapAround(self, value):
 		self.guiObject.setWrapAround(parseBoolean("enablewraparound", value))
 
+	def carousel(self, value):  # Selection stays on the centre slot, entries scroll past it (horizontal/vertical listboxes).
+		self.guiObject.setCarousel(parseBoolean("carousel", value))
+
+	def selectionZoom(self, value):  # Selected entry size in percent for horizontal and grid listboxes, 100 = off (default).
+		try:
+			self.guiObject.setSelectionZoom(int(value))
+		except ValueError:
+			print("[Skin] Error: Invalid selectionZoom '%s'!  Must be a percentage such as '110'." % value)
+
+	def scrollType(self, value):  # "page" (default): jump to the page holding the selection; "item": scroll only as far as needed.
+		try:
+			self.guiObject.setScrollType({
+				"page": self.guiObject.scrollByPage,
+				"item": self.guiObject.scrollByItem
+			}[value])
+		except KeyError:
+			print("[Skin] Error: Invalid scrollType '%s'!  Must be one of 'page' or 'item'." % value)
+
+	def carouselZoom(self, value):  # Centre slot size in percent, 100 = no zoom (default 112).
+		try:
+			self.guiObject.setCarouselZoom(int(value))
+		except ValueError:
+			print("[Skin] Error: Invalid carouselZoom '%s'!  Must be a percentage such as '112'." % value)
+
+	def carouselCenterWidth(self, value):  # Width of the focused carousel tile, if it differs from itemWidth.
+		self.guiObject.setCarouselCenterWidth(self.applyHorizontalScale(parseScale(value)))
+
+	def carouselCenterHeight(self, value):  # Height of the focused carousel tile, if it differs from the other tiles.
+		self.guiObject.setCarouselCenterHeight(self.applyVerticalScale(parseScale(value)))
+
+	def carouselFocus(self, value):  # Slot (counted from 0) of the carousel that holds the selection, "center" (default) for the middle one.
+		try:
+			self.guiObject.setCarouselFocus(parseCarouselFocus(value))
+		except ValueError:
+			print("[Skin] Error: Invalid carouselFocus '%s'!  Must be 'center' or a slot number such as '1'." % value)
+
 	def pointer(self, value):
 		(name, pos) = value.split(":")
 		pos = parsePosition(pos, self.scaleTuple)
@@ -883,6 +1192,9 @@ class AttributeParser:
 
 	def noWrap(self, value):
 		self.guiObject.setNoWrap(int(parseBoolean("nowrap", value)))
+
+	def ellipsis(self, value):
+		self.guiObject.setEllipsis(int(parseBoolean("ellipsis", value)))
 
 	def split(self, value):
 		pass
@@ -1105,6 +1417,8 @@ def loadSingleSkinData(desktop, screenID, domSkin, pathSkin, scope=SCOPE_CURRENT
 				parameters[name] = list(map(parseParameter, [x.strip() for x in value.split(",")])) if "," in value else parseParameter(value)
 			else:
 				raise SkinError("Tag 'parameter' needs a name and value, got name='%s' and size='%s'" % (name, value))
+	for tag in domSkin.findall("servicelisttemplates"):
+		parseServiceListTemplates(tag, scope, pathSkin)
 	for tag in domSkin.findall("menus"):
 		for menu in tag.findall("menu"):
 			key = menu.attrib.get("key")
@@ -1499,28 +1813,19 @@ def readSkin(screen, skin, names, desktop):
 
 	stackOrder = 0
 
-	def proccesStackAddition(widget, stack, target):
+	stackAlignments = (  # The position keywords for a horizontal (layout 0) and a vertical stack, in order of priority.
+		(("left", eWidget.eStackAlignLeft), ("right", eWidget.eStackAlignRight), ("center", eWidget.eStackAlignCenter)),
+		(("top", eWidget.eStackAlignTop), ("bottom", eWidget.eStackAlignBottom), ("center", eWidget.eStackAlignCenter))
+	)
+
+	def processStackAddition(widget, stack, target):
 		nonlocal stackOrder
 		if stack:
 			target.stackIndex = stack.index
 			target.stackOrder = stackOrder  # Children must be stacked in skin (XML) order.
 			stackOrder += 1
 			pos = widget.attrib.get("position", "")
-			align = eWidget.eStackAlignNone
-			if stack.layout == 0:  # horizontal
-				if "left" in pos:
-					align = eWidget.eStackAlignLeft
-				elif "right" in pos:
-					align = eWidget.eStackAlignRight
-				elif "center" in pos:
-					align = eWidget.eStackAlignCenter
-			else:
-				if "top" in pos:
-					align = eWidget.eStackAlignTop
-				elif "bottom" in pos:
-					align = eWidget.eStackAlignBottom
-				elif "center" in pos:
-					align = eWidget.eStackAlignCenter
+			align = next((align for keyword, align in stackAlignments[0 if stack.layout == 0 else 1] if keyword in pos), eWidget.eStackAlignNone)
 			target.skinAttributes.append(("align", align))
 		return target
 
@@ -1548,7 +1853,7 @@ def readSkin(screen, skin, names, desktop):
 				raise SkinError("Component with name '%s' was not found in skin of screen '%s'" % (wname, name))
 			# assert screen[wname] is not Source
 			collectAttributes(attributes, widget, context, skinPath, ignore=("name",))
-			screen[wname] = proccesStackAddition(widget, stack, screen[wname])
+			screen[wname] = processStackAddition(widget, stack, screen[wname])
 		elif wsource:
 			# print("[Skin] DEBUG: Widget source='%s'." % wsource)
 			while True:  # Get corresponding source until we found a non-obsolete source.
@@ -1612,7 +1917,7 @@ def readSkin(screen, skin, names, desktop):
 				renderer.connect(source)  # Connect to source.
 			attributes = renderer.skinAttributes = []
 			collectAttributes(attributes, widget, context, skinPath, ignore=("render", "source"))
-			renderer = proccesStackAddition(widget, stack, renderer)
+			renderer = processStackAddition(widget, stack, renderer)
 			screen.renderer.append(renderer)
 		elif wclass:
 			try:
@@ -1635,7 +1940,7 @@ def readSkin(screen, skin, names, desktop):
 			screen[wclassname].connectRelatedElement(wconnection, screen)
 			attributes = screen[wclassname].skinAttributes = []
 			collectAttributes(attributes, widget, context, skinPath, ignore=("addon",))
-			screen[wclassname] = proccesStackAddition(widget, stack, screen[wclassname])
+			screen[wclassname] = processStackAddition(widget, stack, screen[wclassname])
 
 	def processApplet(widget, context, stack=None):
 		try:
@@ -1651,35 +1956,24 @@ def readSkin(screen, skin, names, desktop):
 		else:
 			raise SkinError("Applet type '%s' is unknown" % widgetType)
 
-	def processLabel(widget, context, stack=None):
-		w = additionalWidget()
-		w.widget = eLabel
-		w.skinAttributes = []
-		collectAttributes(w.skinAttributes, widget, context, skinPath, ignore=("name",))
-		w = proccesStackAddition(widget, stack, w)
-		screen.additionalWidgets.append(w)
-		if stack:
-			stack.children.append(w)
-
-	def processPixmap(widget, context, stack=None):
-		w = additionalWidget()
-		w.widget = ePixmap
-		w.skinAttributes = []
-		collectAttributes(w.skinAttributes, widget, context, skinPath, ignore=("name",))
-		w = proccesStackAddition(widget, stack, w)
-		screen.additionalWidgets.append(w)
-		if stack:
-			stack.children.append(w)
-
-	def processRectangle(widget, context, stack=None):
+	def processAdditionalWidget(widgetClass, widget, context, stack):
 		item = additionalWidget()
-		item.widget = eRectangle
+		item.widget = widgetClass
 		item.skinAttributes = []
 		collectAttributes(item.skinAttributes, widget, context, skinPath, ignore=("name",))
-		item = proccesStackAddition(widget, stack, item)
+		item = processStackAddition(widget, stack, item)
 		screen.additionalWidgets.append(item)
 		if stack:
 			stack.children.append(item)
+
+	def processLabel(widget, context, stack=None):
+		processAdditionalWidget(eLabel, widget, context, stack)
+
+	def processPixmap(widget, context, stack=None):
+		processAdditionalWidget(ePixmap, widget, context, stack)
+
+	def processRectangle(widget, context, stack=None):
+		processAdditionalWidget(eRectangle, widget, context, stack)
 
 	def processScreen(widget, context, stack=None):
 		for w in list(widget):
@@ -1739,7 +2033,7 @@ def readSkin(screen, skin, names, desktop):
 			item.skinAttributes.append(("size", (contextScreen.w, contextScreen.h)))
 			item.skinAttributes.append(("position", (contextScreen.x, contextScreen.y)))
 			item.skinAttributes.append(("spacing", contextScreen.spacing))
-			item = proccesStackAddition(widget, stack, item)
+			item = processStackAddition(widget, stack, item)
 			screen.stacks.append(item)
 		except Exception as err:
 			raise SkinError(f"Failed to create skin context (position='{widget.attrib.get('position')}', size='{widget.attrib.get('size')}', font='{widget.attrib.get('font')}') in context '{context}': {err}")

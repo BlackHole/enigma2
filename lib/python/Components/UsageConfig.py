@@ -1,4 +1,5 @@
 import io
+import json
 import locale
 import os
 import skin
@@ -8,7 +9,7 @@ from enigma import eDVBDB, eEPGCache, setTunerTypePriorityOrder, setPreferredTun
 from Components.Harddisk import harddiskmanager
 from Components.config import config, ConfigBoolean, ConfigDictionarySet, ConfigDirectory, ConfigInteger, ConfigIP, ConfigLocations, ConfigNumber, ConfigPassword, ConfigSelection, ConfigSelectionNumber, ConfigSet, ConfigSlider, ConfigSubsection, ConfigText, ConfigYesNo, NoSave
 from Tools.camcontrol import CamControl
-from Tools.Directories import resolveFilename, SCOPE_HDD, SCOPE_TIMESHIFT, defaultRecordingLocation
+from Tools.Directories import resolveFilename, SCOPE_HDD, SCOPE_TIMESHIFT, defaultRecordingLocation, fileWriteLine
 from Components.NimManager import nimmanager
 from Components.ServiceList import refreshServiceList
 from Components.SystemInfo import SystemInfo
@@ -28,13 +29,67 @@ originalAudioTracks = "orj dos ory org esl qaa qaf und mis mul ORY ORJ Audio_ORJ
 visuallyImpairedCommentary = "NAR qad"
 
 
+def getServiceListTemplateChoices():
+	# "legacy" keeps the classic renderer, "auto" picks the template named single / double / double_next from the
+	# "two lines" setting, and every template the skin defines can be chosen directly.
+	choices = [("legacy", _("Classic"))]
+	if skin.serviceListTemplates["templates"]:
+		choices.append(("auto", _("Skin templates (follow 'two lines')")))
+		choices += [(name, template["title"]) for name, template in skin.serviceListTemplates["templates"].items()]
+	return choices
+
+
+_serviceListTemplateUpdating = False
+
+
+def getServiceListTemplateMemory():
+	# the choice made for each skin: {"E2-DarkOS/skin.xml": "double", ...}
+	try:
+		memory = json.loads(config.usage.servicelist_template_skins.value)
+	except ValueError:
+		return {}
+	return memory if isinstance(memory, dict) else {}
+
+
+def rememberServiceListTemplate(configElement):
+	# only a choice made by the user for a skin that offers templates is remembered
+	if _serviceListTemplateUpdating or not skin.serviceListTemplates["templates"] or not skin.currentPrimarySkin:
+		return
+	memory = getServiceListTemplateMemory()
+	memory[skin.currentPrimarySkin] = configElement.value
+	config.usage.servicelist_template_skins.value = json.dumps(memory)
+	config.usage.servicelist_template_skins.save()
+
+
+def updateServiceListTemplateChoices():
+	# The choices belong to the skin that is loaded: at startup and after a skin reload without restart.
+	# The choice made before for this skin is restored, a skin without templates falls back to the classic list
+	# without forgetting the choices made for other skins.
+	global _serviceListTemplateUpdating
+	element = config.usage.servicelist_template
+	choices = getServiceListTemplateChoices()
+	names = [x[0] for x in choices]
+	_serviceListTemplateUpdating = True
+	try:
+		element.setChoices(choices, default="legacy")
+		wanted = getServiceListTemplateMemory().get(skin.currentPrimarySkin)
+		if wanted in names:
+			element.value = wanted
+		elif element.value not in names:
+			element.value = "legacy"
+	finally:
+		_serviceListTemplateUpdating = False
+
+
 def InitUsageConfig():
 	config.version = ConfigNumber(default=0)
-	config.misc.remotecontrol_text_support = ConfigYesNo(default=SystemInfo["brand"] in ('vuplus', ))
 
 	config.misc.longkey_threshold = ConfigSelection(default="4", choices=[(str(i), _("%d") % i) for i in range(1, 7)])
 
 	config.usage = ConfigSubsection()
+	config.usage.storage_size_units = ConfigSelection(default="decimal", choices=[
+		("decimal", _("Decimal (KB/MB/GB, base 1000)")),
+		("binary", _("Binary (KiB/MiB/GiB, base 1024)"))])
 	config.usage.subnetwork = ConfigYesNo(default=True)
 	config.usage.subnetwork_cable = ConfigYesNo(default=True)
 	config.usage.subnetwork_terrestrial = ConfigYesNo(default=True)
@@ -51,6 +106,13 @@ def InitUsageConfig():
 
 	config.usage.servicelist_twolines = ConfigSelection(default="0", choices=[("0", _("No")), ("1", _("Two Lines")), ("2", _("Two Lines + Next Event"))])
 	config.usage.servicelist_twolines.addNotifier(refreshServiceList, initial_call=False, immediate_feedback=False)
+
+	# Row design from the skin templates (<servicelisttemplates>), see getServiceListTemplateChoices(). The skin is
+	# loaded before this runs and the choices are refreshed on a skin reload. Applied when the channel list is created.
+	config.usage.servicelist_template = ConfigSelection(default="legacy", choices=getServiceListTemplateChoices())
+	config.usage.servicelist_template_skins = ConfigText(default="{}", fixed_size=False)  # choice per skin, not shown in the GUI
+	config.usage.servicelist_template.addNotifier(rememberServiceListTemplate, initial_call=False, immediate_feedback=False)
+	updateServiceListTemplateChoices()
 
 	config.usage.hide_number_markers = ConfigYesNo(default=True)
 	config.usage.hide_number_markers.addNotifier(refreshServiceList, initial_call=False, immediate_feedback=False)
@@ -75,8 +137,6 @@ def InitUsageConfig():
 		("keep", _("Keep Service")),
 		("reverseB", _("Reverse Bouquet Buttons")),
 		("keep reverseB", _("Keep service") + " + " + _("Reverse Bouquet Buttons"))])
-
-	config.usage.multiepg_ask_bouquet = ConfigYesNo(default=False)
 
 	config.usage.panicbutton = ConfigYesNo(default=True)
 	config.usage.quickzap_bouquet_change = ConfigYesNo(default=False)
@@ -106,6 +166,11 @@ def InitUsageConfig():
 	config.usage.infobar_frontend_source = ConfigSelection(default="tuner", choices=[("settings", _("Settings")), ("tuner", _("Tuner"))])
 
 	config.usage.picon_lookup_priority = ConfigSelection(default="png_svg", choices=[("png_only", _("png only")), ("svg_only", _("svg only")), ("png_svg", _("png, then svg")), ("svg_png", _("svg, then png"))])
+
+	def piconPriorityChanged(configElement):
+		from Components.Renderer.Picon import invalidateListPicons
+		invalidateListPicons()
+	config.usage.picon_lookup_priority.addNotifier(piconPriorityChanged, initial_call=False)
 	config.usage.show_picon_bkgrn = ConfigSelection(default="transparent", choices=[("none", _("Disabled")), ("transparent", _("Transparent")), ("blue", _("Blue")), ("red", _("Red")), ("black", _("Black")), ("white", _("White")), ("lightgrey", _("Light Grey")), ("grey", _("Grey"))])
 	config.usage.show_genre_info = ConfigYesNo(default=False)
 	config.usage.menu_style = ConfigSelection(default="standard", choices=[("standard", _("Standard")), ("horizontal", _("Horizontal"))])
@@ -176,7 +241,6 @@ def InitUsageConfig():
 	for i in [60, 300, 600, 900, 1800, 2700, 3600]:
 		m = i // 60
 		choicelist.append((str(i), ngettext("%d minute", "%d minutes", m) % m))
-	config.usage.pip_last_service_timeout = ConfigSelection(default="0", choices=choicelist)
 
 	if not os.path.exists(resolveFilename(SCOPE_HDD)):
 		try:
@@ -311,9 +375,9 @@ def InitUsageConfig():
 
 	preferredTunerChoicesUpdate()
 
-	config.usage.servicenum_fontsize = ConfigSelectionNumber(default=0, stepwidth=1, min=-8, max=10, wraparound=True)
-	config.usage.servicename_fontsize = ConfigSelectionNumber(default=0, stepwidth=1, min=-8, max=10, wraparound=True)
-	config.usage.serviceinfo_fontsize = ConfigSelectionNumber(default=0, stepwidth=1, min=-8, max=10, wraparound=True)
+	config.usage.servicenum_fontsize = ConfigSelectionNumber(default=0, stepwidth=1, min=-20, max=20, wraparound=True)
+	config.usage.servicename_fontsize = ConfigSelectionNumber(default=0, stepwidth=1, min=-20, max=20, wraparound=True)
+	config.usage.serviceinfo_fontsize = ConfigSelectionNumber(default=0, stepwidth=1, min=-20, max=20, wraparound=True)
 	choices = [(0, _("Use skin default"))] + [(i, _("%d") % i) for i in range(1, 41)]
 	config.usage.serviceitems_per_page = ConfigSelection(default=0, choices=choices)
 	config.usage.show_servicelist = ConfigYesNo(default=True)
@@ -364,8 +428,14 @@ def InitUsageConfig():
 		config.usage.wakeOnLAN = ConfigYesNo(default=False)
 		config.usage.wakeOnLAN.addNotifier(wakeOnLANChanged)
 
+	# displaytype (box-hardware.inc in oe-alliance-core) is one of: "" (no display), "textlcd", "7segment", "textlcd7segment",
+	# "bwlcd96", "bwlcd128", "bwlcd140", "bwlcd255", "bwlcd96colorlcd", "colorlcd", "colorlcd128", "colorlcd220", "colorlcd240",
+	# "colorlcd390", "colorlcd400", "colorlcd480", "colorlcd720", "colorlcd800"
+	displayType = SystemInfo["displaytype"]
+	segmentDisplay = displayType in ("7segment", "textlcd7segment")
+
 	# standby
-	if SystemInfo["displaytype"] == "textlcd7segment":
+	if segmentDisplay:
 		config.usage.blinking_display_clock_during_recording = ConfigSelection(default="Rec", choices=[
 			("Rec", _("REC")),
 			("RecBlink", _("Blinking REC")),
@@ -374,12 +444,12 @@ def InitUsageConfig():
 		config.usage.blinking_display_clock_during_recording = ConfigYesNo(default=False)
 
 	# in use
-	if SystemInfo["displaytype"] in ("textlcd"):
+	if displayType == "textlcd":
 		config.usage.blinking_rec_symbol_during_recording = ConfigSelection(default="Channel", choices=[
 			("Rec", _("REC Symbol")),
 			("RecBlink", _("Blinking REC Symbol")),
 			("Channel", _("Channelname"))])
-	if SystemInfo["displaytype"] in ("textlcd7segment"):
+	elif segmentDisplay:
 		config.usage.blinking_rec_symbol_during_recording = ConfigSelection(default="Rec", choices=[
 			("Rec", _("REC")),
 			("RecBlink", _("Blinking REC")),
@@ -387,10 +457,10 @@ def InitUsageConfig():
 	else:
 		config.usage.blinking_rec_symbol_during_recording = ConfigYesNo(default=True)
 
-	if SystemInfo["displaytype"] in ("textlcd7segment"):
-		config.usage.show_in_standby = ConfigSelection(default="time", choices=[
-			("time", _("Time")),
-			("nothing", _("Nothing"))])
+	# always defined, as display skins may refer to it; the setup only shows it for 7 segment displays
+	config.usage.show_in_standby = ConfigSelection(default="time", choices=[
+		("time", _("Time")),
+		("nothing", _("Nothing"))])
 
 	config.usage.show_message_when_recording_starts = ConfigYesNo(default=True)
 
@@ -901,15 +971,6 @@ def InitUsageConfig():
 		keytranslation = eEnv.resolve("${datadir}/enigma2/keytranslation.xml")
 	config.usage.keytrans = ConfigText(default=keytranslation)
 
-	config.network = ConfigSubsection()
-
-	config.network.AFP_autostart = ConfigYesNo(default=True)
-	config.network.NFS_autostart = ConfigYesNo(default=True)
-	config.network.OpenVPN_autostart = ConfigYesNo(default=False)
-	config.network.Samba_autostart = ConfigYesNo(default=True)
-	config.network.Inadyn_autostart = ConfigYesNo(default=True)
-	config.network.uShare_autostart = ConfigYesNo(default=True)
-
 	config.softwareupdate = ConfigSubsection()
 	config.softwareupdate.autosettingsbackup = ConfigYesNo(default=True)
 	config.softwareupdate.autoimagebackup = ConfigYesNo(default=False)
@@ -934,7 +995,6 @@ def InitUsageConfig():
 	config.timeshift.favoriteSaveAction = ConfigSelection([("askuser", _("Ask user")), ("savetimeshift", _("Save and stop")), ("savetimeshiftandrecord", _("Save and record")), ("noSave", _("Don't save"))], "askuser")
 	config.timeshift.permanentrecording = ConfigYesNo(default=False)
 	config.timeshift.isRecording = NoSave(ConfigYesNo(default=False))
-	config.timeshift.stream_warning = ConfigYesNo(default=True)
 
 	config.seek = ConfigSubsection()
 	config.seek.baractivation = ConfigSelection([("leftright", _("Long Left / Right")), ("ffrw", _("Long << / >>"))], "leftright")
@@ -981,6 +1041,10 @@ def InitUsageConfig():
 	def report_debugloglimit_change(configElement):
 		raw_stderr_print("\nCHANGE config.crash.debugloglimit=%d\n" % config.crash.debugloglimit.value)
 	config.crash.debugloglimit.addNotifier(report_debugloglimit_change, immediate_feedback=False)
+	# Keep the running debug logger's file-size limit in the selected MB/MiB units.
+	def report_storage_size_units_change(configElement):
+		raw_stderr_print("\nCHANGE config.usage.storage_size_units=%s\n" % config.usage.storage_size_units.value)
+	config.usage.storage_size_units.addNotifier(report_storage_size_units_change, immediate_feedback=False)
 	config.crash.daysloglimit = ConfigSelectionNumber(min=1, max=30, stepwidth=1, default=8, wraparound=True)
 	config.crash.sizeloglimit = ConfigSelectionNumber(min=1, max=20, stepwidth=1, default=10, wraparound=True)
 	# config.crash.logtimeformat sets ENIGMA_DEBUG_TIME environmental variable on enigma2 start from enigma2.sh
@@ -1221,57 +1285,50 @@ def InitUsageConfig():
 	config.oscaminfo.username = ConfigText(default="username", fixed_size=False, visible_width=12)
 	config.oscaminfo.password = ConfigPassword(default="password", fixed_size=False)
 	config.oscaminfo.ip = ConfigIP(default=[127, 0, 0, 1], auto_jump=True)
-	config.oscaminfo.port = ConfigInteger(default=16002, limits=(0, 65536))
+	config.oscaminfo.port = ConfigInteger(default=16002, limits=(1, 65535))
+	config.oscaminfo.https = ConfigYesNo(default=False)
 	config.oscaminfo.intervall = ConfigSelectionNumber(min=1, max=600, stepwidth=1, default=10, wraparound=True)
-	config.misc.enableCamscript = ConfigYesNo(default=False)
 	config.misc.softcams = ConfigSelection(default="None", choices=[(x, _(x)) for x in CamControl("softcam").getList()])
 	config.misc.softcamrestarts = ConfigSelection(default="", choices=[
 		("", _("Don't restart")),
 		("s", _("Restart softcam"))])
+
+	def setSoftCSAPlaybackDelay(configElement):
+		if SystemInfo["HasSoftCSA"]:
+			fileWriteLine("/sys/module/dmxcsa/parameters/delay", str(configElement.value), source="UsageConfig")
+
+	def setSoftCSABufferTime(configElement):
+		if os.path.exists("/sys/module/dmxcsa/parameters/prebuffer"):
+			fileWriteLine("/sys/module/dmxcsa/parameters/prebuffer", str(configElement.value))
+
 	config.misc.softcsa = ConfigSubsection()
-	config.misc.softcsa.enabled = ConfigYesNo(default=True)
-	config.misc.softcsa.decoderRelease = ConfigSelection(default=0, choices=[
-			(0, _("Quick")),
-			(1, _("Normal")),
-			(2, _("Aggressive"))
-	])
-	config.misc.softcsa.syncMode = ConfigSelection(default=0, choices=[
-			(0, _("Automatic")),
-			(1, _("Synchronous"))
-	])
-	config.misc.softcsa.waitForDataTimeout = ConfigSelection(
-		default=0,
-		choices=[(0, _("Disabled"))] + [(x, _("%d ms") % x) for x in range(100, 2001, 100)]
-	)
 	config.misc.softcsa.bufferTime = ConfigSelection(
 		default=0,
 		choices=[(0, _("Disabled"))] + [(x, _("%d ms") % x) for x in range(100, 2001, 100)]
 	)
-	config.misc.softcsa.writeBufferSize = ConfigSelection(
-		default=256,
-		choices=[(x, _("%d packets (%d kB)") % (x, x * 188 // 1024)) for x in (32, 64, 128, 256, 512, 1024)]
+	config.misc.softcsa.bufferTime.addNotifier(setSoftCSABufferTime)
+	config.misc.softcsa.playbackDelay = ConfigSelection(
+		default=-1,
+		choices=[(0, _("Disabled")), (-1, _("Automatic"))] + [(x, _("%d ms") % x) for x in list(range(250, 2001, 250)) + list(range(2500, 5001, 500))]
 	)
+	config.misc.softcsa.playbackDelay.addNotifier(setSoftCSAPlaybackDelay)
+	config.misc.softcsa.notifications = ConfigYesNo(default=True)
+
 	config.misc.softcam_streamrelay_url = ConfigIP(default=[127, 0, 0, 1], auto_jump=True)
-	config.misc.softcam_streamrelay_port = ConfigInteger(default=17999, limits=(0, 65535))
+	config.misc.softcam_streamrelay_port = ConfigInteger(default=17999, limits=(1, 65535))
 	config.misc.softcam_streamrelay_delay = ConfigSelectionNumber(min=0, max=2000, stepwidth=50, default=100, wraparound=True)
 	SystemInfo["OScamInstalled"] = False
 
 	config.cccaminfo = ConfigSubsection()
 	config.cccaminfo.showInExtensions = ConfigYesNo(default=False)
-	config.cccaminfo.serverNameLength = ConfigSelectionNumber(min=10, max=100, stepwidth=1, default=22, wraparound=True)
 	config.cccaminfo.name = ConfigText(default="Profile", fixed_size=False)
-	config.cccaminfo.ip = ConfigText(default="192.168.2.12", fixed_size=False)
+	config.cccaminfo.ip = ConfigText(default="192.168.2.12", fixed_size=False)  # default is obviously someone's personal ip
 	config.cccaminfo.username = ConfigText(default="", fixed_size=False)
 	config.cccaminfo.password = ConfigText(default="", fixed_size=False)
 	config.cccaminfo.port = ConfigInteger(default=16001, limits=(1, 65535))
 	config.cccaminfo.profile = ConfigText(default="", fixed_size=False)
-	config.cccaminfo.ecmInfoEnabled = ConfigYesNo(default=True)
-	config.cccaminfo.ecmInfoTime = ConfigSelectionNumber(min=1, max=10, stepwidth=1, default=5, wraparound=True)
-	config.cccaminfo.ecmInfoForceHide = ConfigYesNo(default=True)
-	config.cccaminfo.ecmInfoPositionX = ConfigInteger(default=50)
-	config.cccaminfo.ecmInfoPositionY = ConfigInteger(default=50)
-	config.cccaminfo.blacklist = ConfigText(default="/media/cf/CCcamInfo.blacklisted", fixed_size=False)
-	config.cccaminfo.profiles = ConfigText(default="/media/cf/CCcamInfo.profiles", fixed_size=False)
+	config.cccaminfo.blacklist = ConfigText(default="/media/cf/CCcamInfo.blacklisted", fixed_size=False)  # default, /media/cf, why?
+	config.cccaminfo.profiles = ConfigText(default="/media/cf/CCcamInfo.profiles", fixed_size=False)  # default, /media/cf, why?
 	SystemInfo["CCcamInstalled"] = False
 	for softcam in softcams:
 		if softcam.lower().startswith("ncam_cccam"):
@@ -1336,7 +1393,6 @@ def InitUsageConfig():
 		choicelist.append(("%d" % i, _("%d sec") % i))
 	config.hdmicec.repeat_wakeup_timer = ConfigSelection(default="3", choices=[("0", _("Disabled"))] + choicelist)
 	config.hdmicec.debug = ConfigSelection(default="0", choices=[("0", _("Disabled")), ("1", _("print debug")), ("2", _("Log Messages")), ("3", _("Log Key Events")), ("4", _("Log All"))])
-	config.hdmicec.bookmarks = ConfigLocations(default="/hdd/")
 	config.hdmicec.log_path = ConfigDirectory("/hdd/")
 	config.hdmicec.next_boxes_detect = ConfigYesNo(default=False)  # Before switching the TV to standby, receiver tests if any devices plugged to TV are in standby. If they are not, the 'sourceinactive' command will be sent to the TV instead of the 'standby' command.
 	config.hdmicec.sourceactive_zaptimers = ConfigYesNo(default=False)				# Command the TV to switch to the correct HDMI input when zap timers activate.

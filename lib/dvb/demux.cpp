@@ -6,13 +6,12 @@
 #include <signal.h>
 #include <sys/sysinfo.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/eventfd.h>
 #include <poll.h>
 #include <time.h>
 #include <atomic>
-
 #include <linux/dvb/dmx.h>
-
 #include <lib/base/eerror.h>
 #include <lib/base/cfile.h>
 #include <lib/dvb/dvb.h>
@@ -73,7 +72,7 @@ eDVBDemux::eDVBDemux(int adapter, int demux):
 	m_dvr_source_offset(DMX_SOURCE_DVR0)
 {
 	if (CFile::parseInt(&m_dvr_source_offset, "/proc/stb/frontend/dvr_source_offset") == 0)
-		eDebug("[eDVBDemux] using %d for PVR DMX_SET_SOURCE", m_dvr_source_offset);
+		eTrace("[eDVBDemux] using %d for PVR DMX_SET_SOURCE", m_dvr_source_offset);
 
 }
 
@@ -85,7 +84,7 @@ int eDVBDemux::openDemux(void)
 {
 	char filename[32] = {};
 	snprintf(filename, sizeof(filename), "/dev/dvb/adapter%d/demux%d", adapter, demux);
-	eDebug("[eDVBDemux] open demux %s", filename);
+	eTrace("[eDVBDemux] open demux %s", filename);
 	return ::open(filename, O_RDWR | O_CLOEXEC);
 }
 
@@ -96,7 +95,7 @@ int eDVBDemux::openDVR(int flags)
 #else
 	char filename[32];
 	snprintf(filename, sizeof(filename), "/dev/dvb/adapter%d/dvr%d", adapter, demux);
-	eDebug("[eDVBDemux] open dvr %s", filename);
+	eTrace("[eDVBDemux] open dvr %s", filename);
 	return ::open(filename, flags);
 #endif
 }
@@ -110,7 +109,7 @@ RESULT eDVBDemux::setSourceFrontend(int fenum)
 	int n = DMX_SOURCE_FRONT0 + fenum;
 	int res = ::ioctl(fd, DMX_SET_SOURCE, &n);
 	if (res)
-		eDebug("[eDVBDemux] DMX_SET_SOURCE Frontend%d failed: %m", fenum);
+		eTrace("[eDVBDemux] DMX_SET_SOURCE Frontend%d failed: %m", fenum);
 	else
 		source = fenum;
 	::close(fd);
@@ -124,7 +123,7 @@ RESULT eDVBDemux::setSourcePVR(int pvrnum)
 	int n = m_dvr_source_offset + pvrnum;
 	int res = ::ioctl(fd, DMX_SET_SOURCE, &n);
 	if (res)
-		eDebug("[eDVBDemux] DMX_SET_SOURCE dvr%d failed: %m", pvrnum);
+		eTrace("[eDVBDemux] DMX_SET_SOURCE dvr%d failed: %m", pvrnum);
 	source = -1;
 	m_dvr_id = pvrnum;
 	::close(fd);
@@ -161,16 +160,11 @@ RESULT eDVBDemux::createBitrateCounter(ePtr<iDVBBitrateCounter> &counter)
 	return 0;
 }
 
-RESULT eDVBDemux::createTSRecorder(ePtr<iDVBTSRecorder> &recorder, unsigned int packetsize, bool streaming, bool sync_mode, bool is_streaming_output)
+RESULT eDVBDemux::createTSRecorder(ePtr<iDVBTSRecorder> &recorder, unsigned int packetsize, bool streaming)
 {
 	if (m_dvr_busy)
 		return -EBUSY;
-	// Note: scrambled thread selection is now done via setDescrambler()
-	// If streaming=true, use eDVBRecordStreamThread, else use eDVBRecordScrambledThread
-	// (which supports descrambling when a descrambler is attached)
-	// sync_mode=true for Live-TV (DVR device), false for recording (file)
-	// is_streaming_output=true when target is a socket (encrypted streaming)
-	recorder = new eDVBTSRecorder(this, packetsize, streaming, sync_mode, is_streaming_output);
+	recorder = new eDVBTSRecorder(this, packetsize, streaming);
 	return 0;
 }
 
@@ -193,14 +187,14 @@ RESULT eDVBDemux::getSTC(pts_t &pts, int num)
 
 	if (ioctl(fd, DMX_GET_STC, &stc) < 0)
 	{
-		eDebug("[eDVBDemux] DMX_GET_STC failed: %m");
+		eTrace("[eDVBDemux] DMX_GET_STC failed: %m");
 		::close(fd);
 		return -1;
 	}
 
 	pts = stc.stc;
 
-	eDebug("[eDVBDemux] DMX_GET_STC - %lld", pts);
+	eTrace("[eDVBDemux] DMX_GET_STC - %lld", pts);
 
 	::close(fd);
 	return 0;
@@ -227,7 +221,7 @@ void eDVBSectionReader::data(int)
 	r = ::read(fd, data, 4096);
 	if(r < 0)
 	{
-		eWarning("[eDVBSectionReader] ERROR reading section - %m\n");
+		eWarning("[eDVBDemux][eDVBSectionReader] ERROR reading section - %m\n");
 		return;
 	}
 	if (checkcrc)
@@ -236,14 +230,14 @@ void eDVBSectionReader::data(int)
 		unsigned int c;
 		if ((c = crc32((unsigned)-1, data, r)))
 		{
-			//eDebug("[eDVBSectionReader] section crc32 failed! is %x\n", c);
+			//eTrace("[eDVBDemux][eDVBSectionReader] section crc32 failed! is %x\n", c);
 			return;
 		}
 	}
 	if (active)
 		read(data);
 	else
-		eDebug("[eDVBSectionReader] data.. but not active");
+		eTrace("[eDVBDemux][eDVBSectionReader] data.. but not active");
 }
 
 eDVBSectionReader::eDVBSectionReader(eDVBDemux *demux, eMainloop *context, RESULT &res): demux(demux), active(0)
@@ -257,7 +251,7 @@ eDVBSectionReader::eDVBSectionReader(eDVBDemux *demux, eMainloop *context, RESUL
 		res = 0;
 	} else
 	{
-		eWarning("[eDVBSectionReader] demux->openDemux failed: %m");
+		eWarning("[eDVBDemux][eDVBSectionReader] demux->openDemux failed: %m");
 		res = errno;
 	}
 }
@@ -274,7 +268,7 @@ RESULT eDVBSectionReader::setBufferSize(int size)
 {
 	int res=::ioctl(fd, DMX_SET_BUFFER_SIZE, size);
 	if (res < 0)
-		eDebug("[eDVBSectionReader] DMX_SET_BUFFER_SIZE %d failed: %m", size);
+		eTrace("[eDVBDemux][eDVBSectionReader] DMX_SET_BUFFER_SIZE %d failed: %m", size);
 	return res;
 }
 
@@ -284,11 +278,11 @@ RESULT eDVBSectionReader::start(const eDVBSectionFilterMask &mask)
 	if (fd < 0)
 		return -ENODEV;
 
-	eDebug("[eDVBSectionReader] DMX_SET_FILTER pid=%d", mask.pid);
+	eTrace("[eDVBDemux][eDVBSectionReader] DMX_SET_FILTER pid=%d", mask.pid);
 	notifier->start();
 
 	dmx_sct_filter_params sct = {};
-	memset(&sct, 0, sizeof(sct));
+	//memset(&sct, 0, sizeof(sct));
 	sct.pid     = mask.pid;
 	sct.timeout = 0;
 	sct.flags   = DMX_IMMEDIATE_START;
@@ -344,14 +338,14 @@ void eDVBPESReader::data(int)
 		{
 			if (errno == EAGAIN || errno == EINTR) /* ok */
 				return;
-			eWarning("[eDVBPESReader] ERROR reading PES (fd=%d): %m", m_fd);
+			eWarning("[eDVBDemux][eDVBPESReader] ERROR reading PES (fd=%d): %m", m_fd);
 			return;
 		}
 
 		if (m_active)
 			m_read(buffer, r);
 		else
-			eWarning("[eDVBPESReader] PES reader not active");
+			eWarning("[eDVBDemux][eDVBPESReader] PES reader not active");
 		if (r != 16384)
 			break;
 	}
@@ -359,7 +353,7 @@ void eDVBPESReader::data(int)
 
 eDVBPESReader::eDVBPESReader(eDVBDemux *demux, eMainloop *context, RESULT &res): m_demux(demux), m_active(0)
 {
-	eDebug("[eDVBPESReader] Created. Opening demux");
+	eTrace("[eDVBDemux][eDVBPESReader] Created. Opening demux");
 	m_fd = m_demux->openDemux();
 	if (m_fd >= 0)
 	{
@@ -370,7 +364,7 @@ eDVBPESReader::eDVBPESReader(eDVBDemux *demux, eMainloop *context, RESULT &res):
 		res = 0;
 	} else
 	{
-		eWarning("[eDVBPESReader] openDemux failed: %m");
+		eWarning("[eDVBDemux][eDVBPESReader] openDemux failed: %m");
 		res = errno;
 	}
 }
@@ -379,7 +373,7 @@ RESULT eDVBPESReader::setBufferSize(int size)
 {
 	int res = ::ioctl(m_fd, DMX_SET_BUFFER_SIZE, size);
 	if (res < 0)
-		eDebug("[eDVBPESReader] DMX_SET_BUFFER_SIZE %d failed: %m", size);
+		eTrace("[eDVBDemux][eDVBPESReader] DMX_SET_BUFFER_SIZE %d failed: %m", size);
 	return res;
 }
 
@@ -397,11 +391,11 @@ RESULT eDVBPESReader::start(int pid)
 	if (m_fd < 0)
 		return -ENODEV;
 
-	eDebug("[eDVBPESReader] DMX_SET_PES_FILTER pid=%04x", pid);
+	eTrace("[eDVBDemux][eDVBPESReader] DMX_SET_PES_FILTER pid=%04x", pid);
 	m_notifier->start();
 
 	dmx_pes_filter_params flt = {};
-	memset(&flt, 0, sizeof(flt));
+	//memset(&flt, 0, sizeof(flt));
 
 	flt.pes_type = DMX_PES_OTHER;
 	flt.pid     = pid;
@@ -413,7 +407,7 @@ RESULT eDVBPESReader::start(int pid)
 	res = ::ioctl(m_fd, DMX_SET_PES_FILTER, &flt);
 
 	if (res)
-		eWarning("[eDVBPESReader] DMX_SET_PES_FILTER pid=%04x:  %m", pid);
+		eWarning("[eDVBDemux][eDVBPESReader] DMX_SET_PES_FILTER pid=%04x:  %m", pid);
 	if (!res)
 		m_active = 1;
 	return res;
@@ -829,21 +823,15 @@ eDVBRecordFileThread::eDVBRecordFileThread(int packetsize, int bufferCount, int 
 	 */
 	eFilePushThreadRecorder(
 		/*buffer*/ (unsigned char*) ::mmap(NULL, (buffersize > 0) ? (buffersize * bufferCount) : (bufferCount * packetsize * 1024), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, /*ignored*/-1, 0),
-		/*buffersize*/ (buffersize > 0) ? buffersize : (packetsize * 1024)),
+		/*buffersize*/ (buffersize > 0) ? buffersize : (packetsize * 1024), packetsize),
 	 m_ts_parser(packetsize),
 	 m_current_offset(0),
 	 m_fd_dest(-1),
 	 m_sync_mode(sync_mode),
-	 m_discard_on_timeout(false),
 	 m_aio(bufferCount),
 	 m_current_buffer(m_aio.begin()),
 	 m_buffer_use_histogram(bufferCount+1, 0)
 {
-	for (int i = 0; i < 2; ++i)
-	{
-		m_count_pid[i] = -1;
-		m_count_bytes[i] = 0;
-	}
 	if (m_buffer == MAP_FAILED)
 		eFatal("[eDVBRecordFileThread] Failed to allocate filepush buffer, contact MiLo\n");
 	// m_buffer actually points to a data block large enough to hold ALL buffers. m_buffer will
@@ -997,7 +985,7 @@ int eDVBRecordFileThread::AsyncIO::cancel(int fd)
 	int r = poll();
 	if (r <= 0)
 		return r; // Either no need to cancel, or error return
-	eDebug("[eDVBRecordFileThread] cancelling");
+	eTrace("[eDVBDemux][eDVBRecordFileThread] cancelling");
 	return aio_cancel(fd, &aio);
 }
 
@@ -1079,23 +1067,12 @@ int eDVBRecordFileThread::asyncWrite(int len)
 	suseconds_t diff;
 	gettimeofday(&starttime, NULL);
 #endif
-	// Only call parseData here if no descrambler is set.
-	// When a descrambler is active, eDVBRecordScrambledThread::writeData()
-	// calls parseData AFTER descrambling to ensure we parse clear data.
-	if (!m_serviceDescrambler)
-	{
-		int parse_result = m_ts_parser.parseData(m_current_offset, m_buffer, len);
-		if (parse_result == -2)
-		{
-			m_event(eFilePushThreadRecorder::evtStreamCorrupt);
-			return len;
-		}
-	}
+	m_ts_parser.parseData(m_current_offset, m_buffer, len);
 
 #ifdef SHOW_WRITE_TIME
 	gettimeofday(&now, NULL);
 	diff = (1000000 * (now.tv_sec - starttime.tv_sec)) + now.tv_usec - starttime.tv_usec;
-	eDebug("[eFilePushThreadRecorder] m_ts_parser.parseData: %9u us", (unsigned int)diff);
+	eTrace("[eDVBDemux][eFilePushThreadRecorder] m_ts_parser.parseData: %9u us", (unsigned int)diff);
 	gettimeofday(&starttime, NULL);
 #endif
 
@@ -1117,7 +1094,7 @@ int eDVBRecordFileThread::asyncWrite(int len)
 #ifdef SHOW_WRITE_TIME
 	gettimeofday(&now, NULL);
 	diff = (1000000 * (now.tv_sec - starttime.tv_sec)) + now.tv_usec - starttime.tv_usec;
-	eDebug("[eFilePushThreadRecorder] aio_write: %9u us", (unsigned int)diff);
+	eTrace("[eDVBDemux][eFilePushThreadRecorder] aio_write: %9u us", (unsigned int)diff);
 #endif
 	// Count how many buffers are still "busy". Move backwards from current,
 	// because they can reasonably be expected to finish in that order.
@@ -1132,13 +1109,13 @@ int eDVBRecordFileThread::asyncWrite(int len)
 		--i;
 		if (i == m_current_buffer)
 		{
-			eWarning("[eFilePushThreadRecorder] Warning: All write buffers busy");
+			eWarning("[eDVBDemux][eFilePushThreadRecorder] Warning: All write buffers busy");
 			break;
 		}
 		r = i->poll(&m_aio_short_write_count);
 		if (r < 0)
 		{
-			eWarning("[eDVBRecordFileThread] poll failed: %d", r);
+			eWarning("[eDVBDemux][eDVBRecordFileThread] poll failed: %d", r);
 			return r;
 		}
 	}
@@ -1164,6 +1141,72 @@ int eDVBRecordFileThread::asyncWrite(int len)
 	return len;
 }
 
+int eDVBRecordFileThread::_syncWrite(int len, bool parse)
+{
+	const unsigned char *src = m_buffer;
+	// Synchronous write mode with timeout to prevent blocking forever
+	struct pollfd pfd = {};
+	pfd.fd = m_fd_dest;
+	pfd.events = POLLOUT;
+	int poll_ret = poll(&pfd, 1, 1000); // 1 second timeout
+
+	if (poll_ret == 0)
+	{
+		eDebug("[eDVBRecordFileThread] sync write poll timeout");
+		return 0; // Timeout - return 0 to retry
+	}
+	if (poll_ret < 0)
+	{
+		if (errno == EINTR)
+			return 0; // Interrupted - return 0 to retry
+		eWarning("[eDVBRecordFileThread] sync write poll error: %m");
+		return -1;
+	}
+	if (parse)
+		m_ts_parser.parseData(m_current_offset, src, len);
+
+	// AIO writes use explicit offsets and never move the file position, so a
+	// recording that switches from AIO to sync writes would otherwise start
+	// writing at byte 0 again. Write regular files at the logical offset;
+	// pipes, sockets and devices have no position and keep using write().
+	if (m_dest_is_file < 0)
+	{
+		struct stat st = {};
+		m_dest_is_file = (fstat(m_fd_dest, &st) == 0 && S_ISREG(st.st_mode)) ? 1 : 0;
+	}
+
+	int written = 0;
+	while (written < len)
+	{
+		ssize_t w = m_dest_is_file
+			? ::pwrite(m_fd_dest, src + written, len - written, m_current_offset + written)
+			: ::write(m_fd_dest, src + written, len - written);
+		if (w > 0)
+		{
+			written += w;
+			continue;
+		}
+		if (w < 0 && errno == EINTR)
+			continue;
+		if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+		{
+			if (m_stop)
+				return -1;
+			usleep(1000);
+			continue;
+		}
+		if (w == 0)
+		{
+			eWarning("[eDVBRecordFileThread] sync write returned 0");
+			return -1;
+		}
+		eWarning("[eDVBRecordFileThread] sync write error: %m");
+		return -1;
+	}
+	m_current_offset += len;
+	return len;
+}
+
 int eDVBRecordFileThread::writeData(int len)
 {
 	if (!len || !m_buffer)
@@ -1171,85 +1214,12 @@ int eDVBRecordFileThread::writeData(int len)
 
 	// Use sync mode if: explicitly configured OR AIO was detected as unsupported
 	if (m_sync_mode || s_aio_state == 0)
-	{
-		// Synchronous write mode with timeout to prevent blocking forever
-		struct pollfd pfd = {};
-		pfd.fd = m_fd_dest;
-		pfd.events = POLLOUT;
-		int poll_ret = poll(&pfd, 1, 1000); // 1 second timeout
-
-		if (poll_ret == 0)
-		{
-			if (m_discard_on_timeout)
-			{
-				eDebug("[eDVBRecordFileThread] sync write poll timeout - discarding %d bytes", len);
-				return len;
-			}
-			eDebug("[eDVBRecordFileThread] sync write poll timeout");
-			return 0; // Timeout - return 0 to retry
-		}
-		if (poll_ret < 0)
-		{
-			if (errno == EINTR)
-				return 0; // Interrupted - return 0 to retry
-			eWarning("[eDVBRecordFileThread] sync write poll error: %m");
-			return -1;
-		}
-		// Only call parseData here if no descrambler is set.
-		// When a descrambler is active, eDVBRecordScrambledThread::writeData()
-		// calls parseData AFTER descrambling to ensure we parse clear data.
-		if (!m_serviceDescrambler)
-		{
-			m_ts_parser.parseData(m_current_offset, m_buffer, len);
-		}
-
-		int written = 0;
-		while (written < len)
-		{
-			ssize_t w = ::write(m_fd_dest, m_buffer + written, len - written);
-			if (w > 0)
-			{
-				written += w;
-				continue;
-			}
-			if (w < 0 && errno == EINTR)
-				continue;
-			if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
-			{
-				if (m_stop)
-					return -1;
-				usleep(1000);
-				continue;
-			}
-			if (w == 0)
-			{
-				eWarning("[eDVBRecordFileThread] sync write returned 0");
-				return -1;
-			}
-			eWarning("[eDVBRecordFileThread] sync write error: %m");
-			return -1;
-		}
-		m_current_offset += len;
-		return len;
-	}
+		return _syncWrite(len);
 	else
 	{
 		// Asynchronous write mode - better performance with buffer rotation
-		// When DVR is busy (e.g. CW loss), skip write to prevent 5s blocking
-		if (m_discard_on_timeout)
-		{
-			AsyncIOvector::iterator next_it = m_current_buffer;
-			++next_it;
-			if (next_it == m_aio.end())
-				next_it = m_aio.begin();
-
-			if (next_it->poll() > 0)
-			{
-				// Next slot still has pending AIO - DVR is busy
-				// Discard data instead of blocking in wait()
-				return len;
-			}
-		}
+		const int orig_len = len;
+		const off_t offset_before = m_current_offset;
 		len = asyncWrite(len);
 		if (len < 0)
 		{
@@ -1257,15 +1227,19 @@ int eDVBRecordFileThread::writeData(int len)
 				return len;
 			if (errno == ENOSYS)
 			{
+				// asyncWrite() has already parsed this data and lost the length,
+				// so never call writeData() again for it.
 				if (s_aio_state == 1)
+					eWarning("[eDVBRecordFileThread] ENOSYS although AIO was verified - using sync writes for this recording");
+				else
 				{
-					eDebug("[eDVBRecordFileThread] ENOSYS ignored - AIO verified for session");
-					return -1;
+					s_aio_state = 0;
+					eWarning("[eDVBRecordFileThread] AIO not supported (ENOSYS), falling back to sync mode");
 				}
-				s_aio_state = 0;
-				eWarning("[eDVBRecordFileThread] AIO not supported (ENOSYS), falling back to sync mode");
 				m_sync_mode = true;
-				return writeData(m_buffersize);
+				if (m_current_offset == offset_before)
+					return _syncWrite(orig_len, false); // submission was rejected: write the data now
+				return orig_len; // already submitted, writing it again would duplicate it
 			}
 			eWarning("[eDVBRecordFileThread] asyncWrite failed: %d", len);
 			return len;
@@ -1305,7 +1279,7 @@ int eDVBRecordFileThread::writeData(int len)
 
 void eDVBRecordFileThread::flush()
 {
-	eDebug("[eDVBRecordFileThread] waiting for aio to complete");
+	eTrace("[[eDVBDemux]eDVBRecordFileThread] waiting for aio to complete");
 	for (AsyncIOvector::iterator it = m_aio.begin(); it != m_aio.end(); ++it)
 	{
 		if (m_stop)
@@ -1325,15 +1299,15 @@ void eDVBRecordFileThread::flush()
 		}
 	}
 	int bufferCount = m_aio.size();
-	eTrace("[eDVBRecordFileThread] buffer usage histogram (%d buffers of %lu kB)", bufferCount, m_buffersize>>10);
+	eTrace("[eDVBRecordFileThread] buffer usage histogram (%d buffers of %zu kB)", bufferCount, m_buffersize>>10);
 	for (int i=0; i <= bufferCount; ++i)
 	{
 		if (m_buffer_use_histogram[i] != 0)
-			eDebug("[eDVBRecordFileThread]  %2d: %6d", i, m_buffer_use_histogram[i]);
+			eTrace("[eDVBDemux][eDVBRecordFileThread]  %2d: %6d", i, m_buffer_use_histogram[i]);
 	}
 	if (m_overflow_count)
 	{
-		eDebug("[eDVBRecordFileThread] Demux buffer overflows: %d", m_overflow_count);
+		eTrace("[eDVBDemux][eDVBRecordFileThread] Demux buffer overflows: %d", m_overflow_count);
 	}
 	if (m_fd_dest >= 0)
 	{
@@ -1344,50 +1318,53 @@ void eDVBRecordFileThread::flush()
 eDVBRecordStreamThread::eDVBRecordStreamThread(int packetsize, int buffersize, bool sync_mode) :
 	eDVBRecordFileThread(packetsize, recordingBufferCount, buffersize, sync_mode)
 {
-	eDebug("[eDVBRecordStreamThread] allocated %zu buffers of %zu kB", m_aio.size(), m_buffersize>>10);
+	eTrace("[eDVBDemux][eDVBRecordStreamThread] allocated %zu buffers of %zu kB", m_aio.size(), m_buffersize>>10);
 }
 
+
+int eDVBRecordStreamThread::syncWriteTo(const unsigned char *data, int len) const
+{
+	struct pollfd pfd = {};
+	int pos = 0;
+	int count = 0;
+
+	do
+	{
+		pfd.fd = m_fd_dest;
+		pfd.events = POLLOUT;
+		poll(&pfd, 1, -1);
+
+		int w = write(m_fd_dest, data + pos, len - pos);
+
+		if (w < 0)
+		{
+			eWarning("[eDVBRecordStreamThread] writedata write error len: %d return: %d %m", len, w);
+			return len;
+		}
+
+		if (w == 0)
+		{
+			eWarning("[eDVBRecordStreamThread] writedata write eof: %d %m", len);
+			return len;
+		}
+
+		pos += w;
+		count++;
+	} while (pos < len && count < 3); // Streams should not be held up. So stop after 3 tries.
+
+	return pos;
+}
 
 int eDVBRecordStreamThread::writeData(int len)
 {
 	if(m_sync_mode)
-	{
-		struct pollfd pfd = {};
-		int pos = 0;
-		int w = 0;
-		int count = 0;
-
-		do
-		{
-			pfd.fd = m_fd_dest;
-			pfd.events = POLLOUT;
-			poll(&pfd, 1, -1);
-
-			w = write(m_fd_dest, m_buffer + pos, len - pos);
-
-			if(w < 0)
-			{
-				eWarning("[eDVBRecordStreamThread] writedata write error len: %d return: %d %m", len, w);
-				return(len);
-			}
-
-			if(w == 0)
-			{
-				eWarning("[eDVBRecordStreamThread] writedata write eof: %d %m", len);
-				return(len);
-			}
-
-			pos += w;
-			count++;
-		} while (pos < len && count < 3); // Streams should not be held up. So stop after 3 tries.
-		len = pos;
-	}
+		len = syncWriteTo(m_buffer, len);
 	else
 	{
 		len = asyncWrite(len);
 		if (len < 0)
 		{
-			eWarning("[eDVBRecordStreamThread] asyncWrite returns %d\n", len);
+			eWarning("[eDVBDemux][eDVBRecordStreamThread] asyncWrite returns %d\n", len);
 			return len;
 		}
 		// Cancel aio on this buffer before returning, streams should not be held up. So we CANCEL
@@ -1400,7 +1377,7 @@ int eDVBRecordStreamThread::writeData(int len)
 			case AIO_ALLDONE:
 				break;
 			case AIO_NOTCANCELED:
-				eDebug("[eDVBRecordStreamThread] failed to cancel, killing all waiting IO");
+				eTrace("[eDVBDemux][eDVBRecordStreamThread] failed to cancel, killing all waiting IO");
 				aio_cancel(m_fd_dest, NULL);
 				// Poll all open requests, because they are all in error state now.
 				for (AsyncIOvector::iterator it = m_aio.begin(); it != m_aio.end(); ++it)
@@ -1409,14 +1386,14 @@ int eDVBRecordStreamThread::writeData(int len)
 				}
 				break;
 			case -1:
-				eDebug("[eDVBRecordStreamThread] failed: %m");
+				eTrace("[eDVBDemux][eDVBRecordStreamThread] failed: %m");
 				return r;
 		}
 		// we want to have a consistent state, so wait for completion, just to be sure
 		r = m_current_buffer->wait(&m_stop);
 		if (r < 0)
 		{
-			eDebug("[eDVBRecordStreamThread] wait failed: %m");
+			eTrace("[eDVBRecordStreamThread] wait failed: %m");
 			return -1;
 		}
 	}
@@ -1426,189 +1403,42 @@ int eDVBRecordStreamThread::writeData(int len)
 
 void eDVBRecordStreamThread::flush()
 {
-	eDebug("[eDVBRecordStreamThread] cancelling aio");
+	eTrace("[eDVBDemux][eDVBRecordStreamThread] cancelling aio");
 	switch (aio_cancel(m_fd_dest, NULL))
 	{
 		case AIO_CANCELED:
-			eDebug("[eDVBRecordStreamThread] ok");
+			eTrace("[eDVBDemux][eDVBRecordStreamThread] ok");
 			break;
 		case AIO_NOTCANCELED:
-			eDebug("[eDVBRecordStreamThread] not all cancelled");
+			eTrace("[eDVBDemux][eDVBRecordStreamThread] not all cancelled");
 			break;
 		case AIO_ALLDONE:
-			eDebug("[eDVBRecordStreamThread] all done");
+			eTrace("[eDVBDemux][eDVBRecordStreamThread] all done");
 			break;
 		case -1:
-			eDebug("[eDVBRecordStreamThread] failed: %m");
+			eTrace("[eDVBDemux][eDVBRecordStreamThread] failed: %m");
 			break;
 		default:
-			eDebug("[eDVBRecordStreamThread] unexpected return code");
+			eTrace("[eDVBDemux][eDVBRecordStreamThread] unexpected return code");
 			break;
 	}
 	// Call inherited flush to clean up the rest.
 	eDVBRecordFileThread::flush();
 }
 
-void eDVBRecordFileThread::setCountPID(int slot, int pid)
-{
-	if (slot < 0 || slot > 1)
-		return;
-	/* stop first so the bytes of the old PID are not added to the new one */
-	m_count_pid[slot].store(-1, std::memory_order_relaxed);
-	m_count_bytes[slot].store(0, std::memory_order_relaxed);
-	if (pid >= 0 && pid < 0x1fff)
-		m_count_pid[slot].store(pid, std::memory_order_relaxed);
-}
-
-/* only reads the buffer, called from the thread that owns it */
-void eDVBRecordFileThread::countPIDs(const unsigned char *buf, int len)
-{
-	const int pid0 = m_count_pid[0].load(std::memory_order_relaxed);
-	const int pid1 = m_count_pid[1].load(std::memory_order_relaxed);
-	if (pid0 < 0 && pid1 < 0)
-		return;
-	uint64_t bytes0 = 0, bytes1 = 0;
-	for (int i = 0; i + 188 <= len; i += 188)
-	{
-		if (buf[i] != 0x47)
-			continue;
-		const int pid = ((buf[i + 1] & 0x1f) << 8) | buf[i + 2];
-		if (pid == pid0)
-			bytes0 += 188;
-		else if (pid == pid1)
-			bytes1 += 188;
-	}
-	if (bytes0)
-		m_count_bytes[0].fetch_add(bytes0, std::memory_order_relaxed);
-	if (bytes1)
-		m_count_bytes[1].fetch_add(bytes1, std::memory_order_relaxed);
-}
-
-eDVBRecordScrambledThread::eDVBRecordScrambledThread(int packetsize, int buffersize, bool sync_mode, bool is_streaming) :
-	eDVBRecordStreamThread(packetsize, buffersize, sync_mode),
-	m_first_data_written(false),
-	m_is_streaming(is_streaming)
-{
-	pthread_mutex_init(&m_data_ready_mutex, NULL);
-	pthread_cond_init(&m_data_ready_cond, NULL);
-	// Note: s_aio_state may override sync_mode at runtime in writeData()
-	const char* mode = sync_mode ? "sync" : (s_aio_state == 0 ? "sync (AIO unavailable)" : "async");
-	eDebug("[eDVBRecordScrambledThread] %s allocated %zu buffers of %zu kB (streaming=%d)",
-		mode, m_aio.size(), m_buffersize>>10, is_streaming);
-}
-
-eDVBRecordScrambledThread::~eDVBRecordScrambledThread()
-{
-	pthread_cond_destroy(&m_data_ready_cond);
-	pthread_mutex_destroy(&m_data_ready_mutex);
-}
-
-void eDVBRecordScrambledThread::resetFirstDataFlag()
-{
-	pthread_mutex_lock(&m_data_ready_mutex);
-	m_first_data_written = false;
-	pthread_mutex_unlock(&m_data_ready_mutex);
-}
-
-bool eDVBRecordScrambledThread::waitForFirstData(int timeout_ms)
-{
-	struct timespec ts;
-	clock_gettime(CLOCK_REALTIME, &ts);
-	ts.tv_sec += timeout_ms / 1000;
-	ts.tv_nsec += (timeout_ms % 1000) * 1000000;
-	if (ts.tv_nsec >= 1000000000) {
-		ts.tv_sec++;
-		ts.tv_nsec -= 1000000000;
-	}
-
-	// Wait for DVR data (thread-safe)
-	pthread_mutex_lock(&m_data_ready_mutex);
-	while (!m_first_data_written)
-	{
-		int ret = pthread_cond_timedwait(&m_data_ready_cond, &m_data_ready_mutex, &ts);
-		if (ret == ETIMEDOUT)
-		{
-			eDebug("[eDVBRecordScrambledThread] waitForFirstData: DVR timeout after %dms", timeout_ms);
-			pthread_mutex_unlock(&m_data_ready_mutex);
-			return false;
-		}
-	}
-	pthread_mutex_unlock(&m_data_ready_mutex);
-	eDebug("[eDVBRecordScrambledThread] waitForFirstData: DVR data ready");
-
-	return true;
-}
-
-int eDVBRecordScrambledThread::writeData(int len)
-{
-	// Descramble if we have a descrambler - ignore return value
-	// This allows CI+, StreamRelay and FTA to pass through unchanged
-	// (data is already clear or hardware-descrambled)
-	// For SoftCSA: descrambles in-place when CW available,
-	// passes through encrypted when no CW (may cause artifacts at channel start)
-	if (m_serviceDescrambler)
-	{
-		m_serviceDescrambler->descramble(m_buffer, len);
-
-		// Parse AFTER descrambling for correct Access Points (.ap files)
-		m_ts_parser.parseData(m_current_offset, m_buffer, len);
-	}
-
-	// Best-effort passive tap for diagnostic consumers (see
-	// iDVBTSRecorder::setMonitorFD). m_buffer is already descrambled at
-	// this point when a descrambler is set. The fd is expected to be
-	// non-blocking; a short/failed write just drops data silently and
-	// must never affect the real record/decode path below.
-	if (m_monitor_fd >= 0)
-		(void)::write(m_monitor_fd, m_buffer, len);
-
-	/* adds up the bytes of the PIDs the bitrate readout asked for, after descrambling, writes nothing */
-	countPIDs(m_buffer, len);
-
-	// Call the appropriate parent writeData based on target type:
-	// - Streaming (socket): use eDVBRecordStreamThread::writeData() for proper socket handling
-	// - Recording (file): use eDVBRecordFileThread::writeData() for file I/O
-	int ret;
-	if (m_is_streaming)
-		ret = eDVBRecordStreamThread::writeData(len);
-	else
-		ret = eDVBRecordFileThread::writeData(len);
-
-	// Signal first data written (for decoder sync)
-	if (ret > 0 && !m_first_data_written)
-	{
-		pthread_mutex_lock(&m_data_ready_mutex);
-		if (!m_first_data_written)
-		{
-			m_first_data_written = true;
-			eDebug("[eDVBRecordScrambledThread] First data written (%d bytes), signaling", ret);
-			pthread_cond_signal(&m_data_ready_cond);
-		}
-		pthread_mutex_unlock(&m_data_ready_mutex);
-	}
-
-	return ret;
-}
-
-
 DEFINE_REF(eDVBTSRecorder);
 
-eDVBTSRecorder::eDVBTSRecorder(eDVBDemux *demux, int packetsize, bool streaming, bool sync_mode, bool is_streaming_output):
+eDVBTSRecorder::eDVBTSRecorder(eDVBDemux *demux, int packetsize, bool streaming):
 	m_demux(demux),
 	m_running(0),
 	m_target_fd(-1),
 	m_packetsize(packetsize)
 {
 	if (streaming)
-		// For streaming: use StreamThread for FTA (no descrambling needed)
-		// Encrypted streams use streaming=false and get ScrambledThread
 		m_thread = new eDVBRecordStreamThread(packetsize);
 	else
-		// Use ScrambledThread for file recording - supports optional descrambling
-		// sync_mode forced if AIO short writes were detected in a previous channel
-		// is_streaming_output=true when target is a socket (streaming encrypted channels)
-		m_thread = new eDVBRecordScrambledThread(packetsize,
-			-1, s_aio_sync_fallback || sync_mode, is_streaming_output);
+		// sync mode forced if AIO short writes were detected in a previous recording
+		m_thread = new eDVBRecordFileThread(packetsize, recordingBufferCount, -1, s_aio_sync_fallback);
 	CONNECT(m_thread->m_event, eDVBTSRecorder::filepushEvent);
 }
 
@@ -1642,14 +1472,14 @@ RESULT eDVBTSRecorder::start()
 
 	if (m_source_fd < 0)
 	{
-		eDebug("[eDVBTSRecorder] FAILED to open demux %s: %m", filename);
+		eTrace("[eDVBDemux][eDVBTSRecorder] FAILED to open demux %s: %m", filename);
 		return -3;
 	}
 
 	setBufferSize(1024*1024);
 
 	dmx_pes_filter_params flt = {};
-	memset(&flt, 0, sizeof(flt));
+	//memset(&flt, 0, sizeof(flt));
 
 	flt.pes_type = DMX_PES_OTHER;
 	flt.output  = DMX_OUT_TSDEMUX_TAP;
@@ -1660,7 +1490,7 @@ RESULT eDVBTSRecorder::start()
 	int res = ::ioctl(m_source_fd, DMX_SET_PES_FILTER, &flt);
 	if (res)
 	{
-		eDebug("[eDVBTSRecorder] DMX_SET_PES_FILTER pid=%04x: %m", flt.pid);
+		eTrace("[eDVBDemux][eDVBTSRecorder] DMX_SET_PES_FILTER pid=%04x: %m", flt.pid);
 		::close(m_source_fd);
 		m_source_fd = -1;
 		return -3;
@@ -1686,7 +1516,7 @@ RESULT eDVBTSRecorder::setBufferSize(int size)
 {
 	int res = ::ioctl(m_source_fd, DMX_SET_BUFFER_SIZE, size);
 	if (res < 0)
-		eDebug("[eDVBTSRecorder] DMX_SET_BUFFER_SIZE %d failed: %m", size);
+		eTrace("[eDVBDemux][eDVBTSRecorder] DMX_SET_BUFFER_SIZE %d failed: %m", size);
 	return res;
 }
 
@@ -1808,9 +1638,9 @@ RESULT eDVBTSRecorder::startPID(int pid)
 	while(true) {
 		uint16_t p = pid;
 		if (::ioctl(m_source_fd, DMX_ADD_PID, &p) < 0) {
-			eWarning("[eDVBTSRecorder] DMX_ADD_PID pid=%04x: %m", pid);
+			eWarning("[eDVBDemux][eDVBTSRecorder] DMX_ADD_PID pid=%04x: %m", pid);
 			if (errno == EAGAIN || errno == EINTR) {
-				eDebug("[eDVBTSRecorder] retry!");
+				eTrace("[eDVBTSRecorder] retry!");
 				continue;
 			}
 		} else
@@ -1827,9 +1657,9 @@ void eDVBTSRecorder::stopPID(int pid)
 		while(true) {
 			uint16_t p = pid;
 			if (::ioctl(m_source_fd, DMX_REMOVE_PID, &p) < 0) {
-				eWarning("[eDVBTSRecorder] DMX_REMOVE_PID pid=%04x: %m", pid);
+				eWarning("[eDVBDemux][eDVBTSRecorder] DMX_REMOVE_PID pid=%04x: %m", pid);
 				if (errno == EAGAIN || errno == EINTR) {
-					eDebug("[eDVBTSRecorder] retry!");
+					eTrace("[eDVBTSRecorder] retry!");
 					continue;
 				}
 			}
@@ -1846,62 +1676,10 @@ void eDVBTSRecorder::filepushEvent(int event)
 	case eFilePushThread::evtWriteError:
 		m_event(eventWriteError);
 		break;
-	case eFilePushThreadRecorder::evtStreamCorrupt:
-		eDebug("[eDVBTSRecorder] Stream corruption detected, emitting signal!");
-		m_event(eventStreamCorrupt);
-		break;
 	}
 }
 
-RESULT eDVBTSRecorder::setDescrambler(ePtr<iServiceScrambled> serviceDescrambler)
+void eDVBTSRecorder::setServiceFilter(int serviceId, int pmtPid, bool shared)
 {
-	m_thread->setDescrambler(serviceDescrambler);
-	return 0;
-}
-
-void eDVBTSRecorder::setDiscardOnTimeout(bool discard)
-{
-	m_thread->setDiscardOnTimeout(discard);
-}
-
-RESULT eDVBTSRecorder::setMonitorFD(int fd)
-{
-	if (!m_thread)
-		return -1;
-	m_thread->setMonitorFD(fd);
-	return 0;
-}
-
-RESULT eDVBTSRecorder::setCountPID(int slot, int pid)
-{
-	if (!m_thread || slot < 0 || slot > 1)
-		return -1;
-	m_thread->setCountPID(slot, pid);
-	return 0;
-}
-
-int eDVBTSRecorder::getCountPID(int slot)
-{
-	if (!m_thread || slot < 0 || slot > 1)
-		return -1;
-	return m_thread->getCountPID(slot);
-}
-
-uint64_t eDVBTSRecorder::getCountedBytes(int slot)
-{
-	if (!m_thread || slot < 0 || slot > 1)
-		return 0;
-	return m_thread->getCountedBytes(slot);
-}
-
-bool eDVBTSRecorder::waitForFirstData(int timeout_ms)
-{
-	// Delegate to thread - only ScrambledThread actually implements waiting
-	// Other thread types return immediately via base class default
-	return m_thread->waitForFirstData(timeout_ms);
-}
-
-void eDVBTSRecorder::setMinWrite(size_t size)
-{
-	m_thread->setMinWrite(size);
+	m_thread->setServiceFilter(serviceId, pmtPid, shared);
 }

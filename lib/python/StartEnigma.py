@@ -355,6 +355,8 @@ def runScreenTest():
 	Tools.Trashcan.init(session)
 	if not VuRecovery:
 		CiHandler.setSession(session)
+	from Components.SoftCSANotify import initSoftCSANotify
+	initSoftCSANotify(session)
 
 	screensToRun = [p.fnc for p in plugins.getPlugins(PluginDescriptor.WHERE_WIZARD)]
 	profile("wizards")
@@ -371,6 +373,9 @@ def runScreenTest():
 				if result[1]:
 					session.deleteDialog(result[1])
 				InitSkins(False)
+				# the "Channel list design" choices belong to the skin that was just loaded
+				from Components.UsageConfig import updateServiceListTemplateChoices
+				updateServiceListTemplateChoices()
 				session.openWithCallback(boundFunction(runNextScreen, session, []), InfoBar.InfoBar)
 			else:
 				enigma.quitMainloop(*result)
@@ -498,7 +503,7 @@ print("[StartEnigma]  Initialising SetupDevices.")
 from Components.SetupDevices import InitSetupDevices  # noqa: E402
 InitSetupDevices()
 
-if SystemInfo["architecture"] in ("aarch64"):  # something not right here
+if SystemInfo["architecture"] == "aarch64":  # something not right here
 	from usb.backend import libusb1  # noqa: E402
 	libusb1.get_backend(find_library=lambda x: "/lib64/libusb-1.0.so.0")
 
@@ -757,6 +762,11 @@ else:
 	print("[StartEnigma]  Initialising Network.")
 	from Components.Network import InitNetwork  # noqa: E402
 	InitNetwork()
+
+	profile("ServiceAutostart")
+	print("[StartEnigma]  Applying network services autostart.")
+	from Components.ServiceAutostart import applyServiceAutostart  # noqa: E402
+	applyServiceAutostart()
 
 	profile("HdmiCec")
 	print("[StartEnigma]  Initialising hdmiCEC.")

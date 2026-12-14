@@ -1,3 +1,4 @@
+#include <initializer_list>
 #include <lib/base/nconfig.h> // access to python config
 #include <lib/base/eerror.h>
 #include <lib/base/estring.h>
@@ -29,6 +30,7 @@ eDVBServicePMTHandler::eDVBServicePMTHandler()
 	:m_ca_servicePtr(0), m_dvb_scan(0), m_decode_demux_num(0xFF), m_no_pat_entry_delay(eTimer::create())
 {
 	m_use_decode_demux = 0;
+	m_stream_channel = NULL;
 	m_pmt_pid = -1;
 	m_dsmcc_pid = -1;
 	m_service_type = livetv;
@@ -165,7 +167,6 @@ void eDVBServicePMTHandler::PMTready(int error)
 		case streamserver:
 		case scrambled_streamserver:
 		case streamclient:
-		case scrambled_livetv:
 			eEPGTransponderDataReader::getInstance()->PMTready(this);
 			break;
 		default:
@@ -200,6 +201,24 @@ void eDVBServicePMTHandler::PMTready(int error)
 void eDVBServicePMTHandler::sendEventNoPatEntry()
 {
 	serviceEvent(eventNoPATEntry);
+}
+
+bool eDVBServicePMTHandler::hasSharedPmtPid(int pmtPid)
+{
+	ePtr<eTable<ProgramAssociationSection>> pat;
+	if (pmtPid <= 0 || m_PAT.getCurrent(pat))
+		return false;
+	bool own = false, other = false;
+	for (const auto &section : pat->getSections())
+		for (const auto &program : *section->getPrograms())
+			if (program->getProgramNumber() && program->getProgramMapPid() == pmtPid)
+			{
+				if (program->getProgramNumber() == m_reference.getServiceID().get())
+					own = true;
+				else
+					other = true;
+			}
+	return own && other;
 }
 
 void eDVBServicePMTHandler::PATready(int)
@@ -425,6 +444,7 @@ int eDVBServicePMTHandler::getProgramInfo(program &program)
 		int autoaudio_dra = -1;
 		int autoaudio_ac4 = -1;
 		int autoaudio_level = 4;
+		std::vector<int> autoaudio_stream_level(program.audioStreams.size(), 0); /* language priority each stream matched, 0 none */
 
 		std::string configvalue;
 		std::vector<std::string> autoaudio_languages;
@@ -517,8 +537,9 @@ int eDVBServicePMTHandler::getProgramInfo(program &program)
 					audioStreamLanguages += delimiter;
 					while ((pos = audioStreamLanguages.find(delimiter)) != std::string::npos)
 					{
-						if ((*it).find(audioStreamLanguages.substr(0, pos)) != std::string::npos)
+						if (autoLanguageMatch(*it, audioStreamLanguages.substr(0, pos)))
 						{
+							autoaudio_stream_level[i] = x;
 							if (program.audioStreams[i].type == audioStream::atMPEG && (autoaudio_level > x || autoaudio_mpeg == -1))
 								autoaudio_mpeg = i;
 							else if (program.audioStreams[i].type == audioStream::atAC3 && (autoaudio_level > x || autoaudio_ac3 == -1))
@@ -551,7 +572,7 @@ int eDVBServicePMTHandler::getProgramInfo(program &program)
 				int x = 1;
 				for (std::vector<std::string>::iterator it2 = autosub_languages.begin();x <= autosub_level && it2 != autosub_languages.end();x++,it2++)
 				{
-					if ((*it2).find(program.subtitleStreams[i].language_code) != std::string::npos)
+					if (autoLanguageMatch(*it2, program.subtitleStreams[i].language_code))
 					{
 						autosub_level = x;
 						if (program.subtitleStreams[i].subtitling_type >= 0x10)
@@ -574,6 +595,18 @@ int eDVBServicePMTHandler::getProgramInfo(program &program)
 					}
 				}
 			}
+		}
+
+		/* Each codec slot keeps the best stream found for that codec, but
+		 * that can be a lower-priority language than the best match overall:
+		 * German AC3 next to English stereo with English first and German
+		 * second. "Prefer AC3" (or the codec order below) would then pick the
+		 * German track. Only the best-matching language may be selected; the
+		 * codec preferences choose between that language's tracks. */
+		for (int *slot : {&autoaudio_mpeg, &autoaudio_ac3, &autoaudio_ddp, &autoaudio_aache, &autoaudio_aac, &autoaudio_dra, &autoaudio_ac4})
+		{
+			if (*slot != -1 && autoaudio_stream_level[*slot] != autoaudio_level)
+				*slot = -1;
 		}
 
 		bool defaultac3 = eConfigManager::getConfigBoolValue("config.autolanguage.audio_defaultac3");
@@ -847,13 +880,6 @@ int eDVBServicePMTHandler::getPVRChannel(ePtr<iDVBPVRChannel> &pvr_channel)
 		return -1;
 }
 
-void eDVBServicePMTHandler::allocatePVRChannel()
-{
-	eDVBChannelID chid;
-	m_resourceManager->allocatePVRChannel(chid, m_pvr_channel);
-	m_pvr_channel->getDemux(m_demux, 0);
-}
-
 void eDVBServicePMTHandler::SDTScanEvent(int event)
 {
 	switch (event)
@@ -912,6 +938,7 @@ int eDVBServicePMTHandler::tune(eServiceReferenceDVB &ref, int use_decode_demux,
 int eDVBServicePMTHandler::tuneExt(eServiceReferenceDVB &ref, ePtr<iTsSource> &source, const char *streaminfo_file, eCueSheet *cue, bool simulate, eDVBService *service, serviceType type, bool descramble)
 {
 	RESULT res=0;
+	eDVBChannel *shared = NULL;
 	m_reference = ref;
 
 		/*
@@ -970,7 +997,16 @@ int eDVBServicePMTHandler::tuneExt(eServiceReferenceDVB &ref, ePtr<iTsSource> &s
 			/* allocate PVR */
 		eDVBChannelID chid;
 		if (m_service_type == streamclient) ref.getChannelID(chid);
-		res = m_resourceManager->allocatePVRChannel(chid, m_pvr_channel);
+			/* without a source the caller wants to share the stream that is already running (see findStreamChannel) */
+		if (m_service_type == streamclient && !source && !descramble)
+			shared = m_resourceManager->findStreamChannel(ref.path);
+		if (shared)
+		{
+			eDebug("[eDVBServicePMTHandler] share the running stream %s", ref.path.c_str());
+			m_pvr_channel = shared;
+		}
+		else
+			res = m_resourceManager->allocatePVRChannel(chid, m_pvr_channel);
 		if (res)
 			eDebug("[eDVBServicePMTHandler] allocatePVRChannel failed!\n");
 		m_channel = m_pvr_channel;
@@ -1036,14 +1072,37 @@ int eDVBServicePMTHandler::tuneExt(eServiceReferenceDVB &ref, ePtr<iTsSource> &s
 			return res;
 		}
 
-		if (m_pvr_channel)
+			/* tuned again without free(): drop our use of the previous stream, unless we share the same one again */
+		if (m_stream_channel && m_stream_channel != shared)
+		{
+			m_stream_channel->releaseStreamUser();
+			m_stream_channel = NULL;
+		}
+
+		if (shared)
+		{
+				/* the stream is already being pushed into the demux, which channelStateChanged() above has taken */
+			if (!m_stream_channel)
+			{
+				m_stream_channel = shared;
+				m_stream_channel->addStreamUser();
+			}
+		}
+		else if (m_pvr_channel)
 		{
 			m_pvr_channel->setCueSheet(cue);
 
 			if (m_pvr_channel->getDemux(m_pvr_demux_tmp, (!m_use_decode_demux) ? 0 : iDVBChannel::capDecode))
 				eDebug("[eDVBServicePMTHandler] Allocating %s-decoding a demux for PVR channel failed.", m_use_decode_demux ? "" : "non-");
 			else if (source)
-				m_pvr_channel->playSource(source, streaminfo_file);
+			{
+				if (!m_pvr_channel->playSource(source, streaminfo_file) && m_service_type == streamclient && !descramble)
+				{
+					m_stream_channel = static_cast<eDVBChannel*>((iDVBPVRChannel*)m_pvr_channel);
+					m_stream_channel->setStreamUrl(ref.path);
+					m_stream_channel->addStreamUser();
+				}
+			}
 			else
 				m_pvr_channel->playFile(ref.path.c_str());
 
@@ -1084,9 +1143,20 @@ void eDVBServicePMTHandler::free()
 
 	if (m_pvr_channel)
 	{
-		m_pvr_channel->stop();
-		m_pvr_channel->setCueSheet(0);
+			/* a shared stream keeps running until its last user has gone */
+		if (!m_stream_channel || !m_stream_channel->releaseStreamUser())
+		{
+			m_pvr_channel->stop();
+			m_pvr_channel->setCueSheet(0);
+		}
+		else
+		{
+				/* the stream goes on for its other users: stop listening to it */
+			m_channelStateChanged_connection = 0;
+			m_channelEvent_connection = 0;
+		}
 	}
+	m_stream_channel = NULL;
 
 	m_OC.stop();
 	m_AIT.stop();
@@ -1118,9 +1188,4 @@ void eDVBServicePMTHandler::removeCaHandler()
 	m_ca_disabled = true;
 	if (m_channel)
 		eDVBCIInterfaces::getInstance()->removePMTHandler(this);
-}
-
-bool eDVBServicePMTHandler::isCiConnected()
-{
-	return eDVBCIInterfaces::getInstance()->isCiConnected(this);
 }

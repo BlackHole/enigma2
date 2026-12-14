@@ -17,6 +17,7 @@
 
 	<setup key="usage" title="Customise settings">
 		<item level="0" text="Setup mode" description="Choose which level of menu/settings to display. 'Expert' level shows all items.">config.usage.setup_level</item>
+		<item level="0" text="Storage &amp; Memory size units" description="Choose decimal KB/MB/GB (1000 bytes based) or binary KiB/MiB/GiB (1024 bytes based) for displayed storage, file and memory sizes. Partition-size inputs and fixed-size limits retain their explicit operational units.">config.usage.storage_size_units</item>
 		<item level="0" text="Task warning on shutdown" description="On shutdown/restart warn about any pending jobs being carried out in the background.">config.usage.task_warning</item>
 		<item level="0" text="Boot Logo Identification" description="Identify image version on bootlogo.mvi.">config.usage.bootlogo_identify</item>
 		<item level="1" text="Enable teletext caching" description="When enabled, teletext pages will be cached, allowing faster access.">config.usage.enable_tt_caching</item>
@@ -33,10 +34,9 @@
 		<item level="0" text="After power loss" description="When in normal use or standby (not deep standby), what should the %s %s do when booting after a power loss or other uncontrolled shutdown?">config.usage.power.uncontrolled_shutdown_action</item>
 	</setup>
 	<setup key="SoftCSA" title="SoftCSA Settings">
-		<item level="0" text="Sync Mode *" description="Select how the descrambled data stream is processed. 'Automatic' uses asynchronous writes (lower CPU usage) with automatic fallback to synchronous if kernel AIO is not supported. 'Synchronous' forces blocking writes (stable, most compatible). *Restart E2 for changes to take effect.">config.misc.softcsa.syncMode</item>
-		<item level="0" text="Decoder Release Strategy *" description="How to release the hardware decoder when switching to software descrambling. 'Quick' releases immediately (faster zapping). 'Normal' performs clean shutdown first (more stable on some boxes). 'Aggressive' resets the HW-descrambler slots and also bypasses the in-process CSA-ALT cache. *Restart E2 for changes to take effect.">config.misc.softcsa.decoderRelease</item>
-		<item level="0" text="Decoder Start Delay *" description="Buffer descrambled data before starting playback. Fixes audio dropouts with passthrough AC3 by ensuring enough data is available when the decoder starts. Higher values are more stable but increase channel switch time. *Restart E2 for changes to take effect.">config.misc.softcsa.bufferTime</item>
-		<item level="1" text="Decoder Start Timeout *" description="Maximum time to wait for the first descrambling key (CW) before starting the decoder. 'Disabled' starts the decoder immediately without waiting. Useful for boxes where waiting causes unnecessary delay. *Restart E2 for changes to take effect.">config.misc.softcsa.waitForDataTimeout</item>
+		<item level="1" text="Decoder start delay" description="Buffers the descrambled stream before the decoder starts. Fixes audio dropouts with passthrough (AC3) audio. Higher values are more stable but make channel switching slower.">config.misc.softcsa.bufferTime</item>
+		<item level="1" text="CW delay compensation" description="Compensates for descrambling keys (CW) that arrive too late by delaying playback. 'Automatic' starts at a tenth of a second and raises the delay when a key came too late, up to five seconds. A fixed value delays every channel switch by that much instead. Takes effect with the next channel switch.">config.misc.softcsa.playbackDelay</item>
+		<item level="1" text="Show CW notifications" description="Shows a short message on screen when a descrambling key (CW) arrives too late or does not open the channel. The details are always written to the debug log.">config.misc.softcsa.notifications</item>
 	</setup>
 	<setup key="streamrelay" title="Stream Relay Settings">
 		<item level="2" text="Stream Relay url" description="The IP address of the streamrelay server that is used to descramble services that can only be decrypted via stream relay.">config.misc.softcam_streamrelay_url</item>
@@ -132,6 +132,7 @@
 		<item level="1" text="Hide number markers" description="When enabled, number markers will be hidden.">config.usage.hide_number_markers</item>
 		<item level="1" text="Jump first press in channel selection" description="This option allows you to choose what the first button press jumps to in channel list screen, (so pressing '2' jumps to 'A' or '2' first), when 'Quick Actions' preset actions are perfomed. ">config.usage.show_channel_jump_in_servicelist</item>
 		<item level="2" text="Show two lines per entry" description="Show the service information on two lines in the channel selection screen.">config.usage.servicelist_twolines</item>
+		<item level="2" text="Channel list design" description="Use the classic channel list or a row design supplied by the skin. Requires a GUI restart.">config.usage.servicelist_template</item>
 		<item level="0" text="Show event-progress in channel selection" description="Set the type of the progress indication in the channel selection screen (right alignment only available in single line mode).">config.usage.show_event_progress_in_servicelist</item>
 		<item level="0" text="Show channel numbers in channel selection" description="When enabled, show channel numbers in the channel selection screen.">config.usage.show_channel_numbers_in_servicelist</item>
 		<item level="1" text="Show crypto icons" description="Configure if and how crypto icons will be shown in the channel selection list (left alignment only available in single line mode).">config.usage.crypto_icon_mode</item>
@@ -240,6 +241,7 @@
 		<item level="2" text="Instant recording location" conditional="self.errorItem in (-1, 2)" description="Set the default location for your instant recordings. Press OK to add new locations, LEFT/RIGHT to select from any existing locations.">config.usage.instantrec_path</item>
 		<if conditional="self.errorItem == -1">
 			<item level="2" text="Recordings - convert IPTV servicetypes to  1" description="Recording 4097, 5001 and 5002 streams not possible with external players, so convert recordings to servicetype 1.">config.recording.setstreamto1</item>
+			<item level="2" text="Use one connection for IPTV playback and recording" description="When enabled, playback and recording of the same IPTV stream share one connection to the provider. Use this when your provider allows only one connection at a time. On 4097 channels, playback restarts briefly when a recording of the channel you are watching starts or ends.">config.recording.iptv_single_connection</item>
 			<item level="1" text="Recordings always have priority" description="When enabled, a recording is allowed to interrupt live TV, when there are no free tuners.">config.recording.asktozap</item>
 			<item level="0" text="Margin before recording (minutes)" description="When nonzero, a recording will start earlier than the starting time indicated by the EPG.">config.recording.margin_before</item>
 			<item level="0" text="Margin after recording (minutes)" description="When nonzero, a recording will stop later than the ending time indicated by the EPG.">config.recording.margin_after</item>
@@ -390,13 +392,25 @@
 		<item level="2" text="Logs folder location" description="Choose the location for crash and debug logs folder.">config.crash.debug_path</item>
 		<item level="2" text="Enable debug logs *" description="Allows you to enable the debug logs. They contain very detailed information about everything the system does. Reboot required to enable this!">config.crash.enabledebug</item>
 		<item level="2" text="Set Enigma2 Log Level" description="Enigma2 debug level." requires="config.crash.enabledebug">config.crash.e2_debug_level</item>
-		<item level="2" text="Limit debug log size (MB)" description="Allows you to set the maximum size (MB) of the individual debug logs. When that size is reached, the log file will be truncated to the maximum size every 60 minutes.">config.crash.debugloglimit</item>
+		<if conditional="config.usage.storage_size_units.value == 'binary'">
+			<item level="2" text="Limit debug log size (MiB)" description="Allows you to set the maximum size (MiB) of individual debug logs. When that size is reached, the log file will be truncated to the maximum size every 60 minutes.">config.crash.debugloglimit</item>
+			<else />
+			<item level="2" text="Limit debug log size (MB)" description="Allows you to set the maximum size (MB) of individual debug logs. When that size is reached, the log file will be truncated to the maximum size every 60 minutes.">config.crash.debugloglimit</item>
+		</if>
 		<item level="2" text="Show Log Manager in extensions list ?" description="Allows you to show/hide Log Manager in extensions (blue button).">config.logmanager.showinextensions</item>
 		<item level="2" text="Maximum number of days" description="Logs older than the specified number of days will be deleted.">config.crash.daysloglimit</item>
-		<item level="2" text="Maximum total space used (MB)" description="When maximum space for all logs is reached, the oldest logs will be deleted.">config.crash.sizeloglimit</item>
+		<if conditional="config.usage.storage_size_units.value == 'binary'">
+			<item level="2" text="Maximum total space used (MiB)" description="When maximum space for all logs is reached, the oldest logs will be deleted.">config.crash.sizeloglimit</item>
+			<else />
+			<item level="2" text="Maximum total space used (MB)" description="When maximum space for all logs is reached, the oldest logs will be deleted.">config.crash.sizeloglimit</item>
+		</if>
 		<item level="2" text="Debug log time format *" description="This is the prefix of each entry in the debug log. 'boot time' is the number of seconds since the receiver was last booted.">config.crash.logtimeformat</item>
 		<item level="2" text="Log python stack trace on spinner" description="Set to yes for debugging the root cause of a spinner.">config.crash.pystackonspinner</item>
-		<item level="2" text="Enable core dumps *" description="Core dumps are helpful for developers in case of a FATAL SIGNAL crash in the C++ code. Typical core dump size is 110 MB so adjust maximum space used and choose proper location.">config.crash.coredump</item>
+		<if conditional="config.usage.storage_size_units.value == 'binary'">
+			<item level="2" text="Enable core dumps *" description="Core dumps are helpful for developers in case of a FATAL SIGNAL crash in the C++ code. Typical core dump size is about 110 MiB, so adjust maximum space used and choose a suitable location.">config.crash.coredump</item>
+			<else />
+			<item level="2" text="Enable core dumps *" description="Core dumps are helpful for developers in case of a FATAL SIGNAL crash in the C++ code. Typical core dump size is about 115 MB, so adjust maximum space used and choose a suitable location.">config.crash.coredump</item>
+		</if>
 	</setup>
 	<setup key="timeshift" title="Timeshift">
 		<item level="0" text="Timeshift location" description="Set the default location for your timeshift files. Press OK to add new locations, LEFT/RIGHT to select any existing locations.">config.usage.timeshift_path</item>
@@ -561,6 +575,11 @@
 		<item level="2" text="Blue button (short)" description="Set to what you want the button to do.">config.epgselection.grid.btn_blue</item>
 		<item level="2" text="Blue button (long)" description="Set to what you want the button to do.">config.epgselection.grid.btn_bluelong</item>
 	</setup>
+	<setup key="pluginbrowsersetup" title="Plugin browser settings">
+		<item level="2" text="Show translation packages" description="If set to 'yes' it will show the 'PO' packages in browser.">config.misc.pluginbrowser.po</item>
+		<item level="2" text="Show source packages" description="If set to 'yes' it will show the 'SRC' packages in browser.">config.misc.pluginbrowser.src</item>
+		<item level="2" text="Show kernel modules" description="If set to 'yes' it will show the kernel module packages in browser.">config.misc.pluginbrowser.kernel_modules</item>
+	</setup>
 	<setup key="wizardoptions" title="Common options">
 		<item level="0" text="Picons: Show in channel list" description="Configure if service picons will be shown in the channel selection list.">config.usage.service_icon_enable</item>
 	</setup>
@@ -568,12 +587,18 @@
 		<item level="0" text="Use trash can in movie list" description="When enabled, deleted recordings are moved to the trash can, instead of being deleted immediately.">config.usage.movielist_trashcan</item>
 		<item level="0" text="Remove items from trash can after (days)" description="Configure the number of days after which items are automatically removed from the trash can. If the setting is 0 all items in the trash can will be removed by the next delete event, which normally occurs when preparing to make a recording.">config.usage.movielist_trashcan_days</item>
 		<item level="0" text="Clean network trash cans" description="When enabled, network trash cans are probed for cleaning.">config.usage.movielist_trashcan_network_clean</item>
-		<item level="0" text="Disk space to reserve for recordings (in GB)" description="Configure the minimum amount of disk space to be available for recordings. When the amount of space drops below this value, deleted items will be removed from the trash can, including, if necessary, items whose specified number of days in the trash can has not yet concluded.">config.usage.movielist_trashcan_reserve</item>
+		<if conditional="config.usage.storage_size_units.value == 'binary'">
+			<item level="0" text="Disk space to reserve for recordings (in GiB)" description="Configure the minimum amount of disk space to be available for recordings. When the amount of space drops below this value, deleted items will be removed from the trash can, including, if necessary, items whose specified number of days in the trash can has not yet concluded.">config.usage.movielist_trashcan_reserve</item>
+			<else />
+			<item level="0" text="Disk space to reserve for recordings (in GB)" description="Configure the minimum amount of disk space to be available for recordings. When the amount of space drops below this value, deleted items will be removed from the trash can, including, if necessary, items whose specified number of days in the trash can has not yet concluded.">config.usage.movielist_trashcan_reserve</item>
+		</if>
 		<item level="0" text="Font size" description="This allows you change the font size relative to skin size, so 1 increases by 1 point size, and -1 decreases by 1 point size">config.movielist.fontsize</item>
 		<item level="0" text="Number of rows" description="Number of rows to display">config.movielist.itemsperpage</item>
 		<item level="0" text="Use slim screen" description="Use the alternative screen" conditional="findSkinScreen('MovieSelectionSlim')">config.movielist.useslim</item>
 		<item level="0" text="Use adaptive date display" description="Adaptive date display allows recent dates to be displayed as 'Today' or 'Yesterday'.  It hides the year for recordings made this year.  It hides the day of the week for recordings made in previous years.">config.movielist.use_fuzzy_dates</item>
 		<item level="0" text="Enable automatic collections" description="When enabled, recordings are grouped by name into collections automatically.">config.movielist.enable_collections</item>
+		<item level="0" text="Group downloaded series into collections" description="When enabled, downloaded episodes named like 'Show.Name.S01E02.mkv' are grouped by series title, together with recordings of the same show." requires="config.movielist.enable_collections">config.movielist.group_downloaded_series</item>
+		<item level="1" text="Fetch episode info for downloaded series" description="When enabled, episode titles and summaries for downloaded episodes are looked up on TVMaze (tvmaze.com) and saved as .eit files next to the video. The series name, season and episode number are sent to TVMaze.">config.movielist.fetch_series_eit</item>
 		<item level="0" text="Sort" description="Set the default sorting method.">self.cfg.moviesort</item>
 		<item level="0" text="Sort Trash by deletion time" description="Use the deletion time to sort Trash directories. Most recently deleted at the top.">config.usage.trashsort_deltime</item>
 		<item level="0" text="Show extended description" description="Show or hide the extended description, (skin dependant).">self.cfg.description</item>

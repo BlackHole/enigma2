@@ -15,6 +15,47 @@ if [ -x @sysconfdir@/enigma2/startup.sh ]; then
 	@sysconfdir@/enigma2/startup.sh
 fi
 
+# Nexus IPC for chroot-style multiboot (EGAMIBoot, NeoBoot, OpenMultiboot, ...).
+# On Broadcom Nexus boxes (Vu+ 4K etc.) enigma2 joins nxserver - run by
+# dvb_server/nxserver - through the Unix socket "nxserver_ipc". When enigma2
+# runs chrooted into an image on another device while the Nexus server keeps
+# running in the host image, that socket sits in the host's tmp, which the
+# chroot cannot see. libnxclient reads the socket directory from
+# $nexus_ipc_dir, and NxClient_Join() runs while enigma2 is being constructed
+# (gEGLDC/gRC AutoInit), before StartEnigma.py, so the variable must be in
+# the environment before the binary starts.
+# Normal, kexec and switch_root boots share PID 1's root: nothing is done there.
+setup_nexus_ipc() {
+	[ -n "$nexus_ipc_dir" ] && return 0                 # already set (e.g. by startup.sh)
+	# Only act when PID 1's root is readable and differs from ours (chrooted).
+	local initroot
+	initroot=$(stat -L -c '%d:%i' /proc/1/root 2>/dev/null) || return 0
+	[ "$initroot" = "$(stat -c '%d:%i' /)" ] && return 0
+	local log=/tmp/nexus-ipc.log dir=/tmp/nexus-ipc-host sub pid i
+	for i in $(seq 1 30); do
+		for pid in $(pidof dvb_server nxserver 2>/dev/null); do
+			[ /proc/$pid/root -ef / ] && continue            # same root: socket already visible
+			for sub in var/volatile/tmp tmp var/run; do
+				[ -S "/proc/$pid/root/$sub/nxserver_ipc" ] || continue
+				mkdir -p "$dir"
+				mountpoint -q "$dir" || mount --bind "/proc/$pid/root/$sub" "$dir" || continue
+				if [ -S "$dir/nxserver_ipc" ]; then
+					export nexus_ipc_dir="$dir"
+					echo "$(date) nexus_ipc_dir=$dir (pid $pid, /$sub, ${i}s)" >> $log
+					return 0
+				fi
+				umount "$dir" 2>/dev/null                    # stale/wrong mount: retry cleanly
+			done
+		done
+		# No Nexus server process at all after a few seconds: not a Nexus box.
+		[ $i -ge 5 ] && [ -z "$(pidof dvb_server nxserver 2>/dev/null)" ] && break
+		sleep 1
+	done
+	echo "$(date) chrooted but no reachable nxserver_ipc; enigma2 starts without nexus_ipc_dir" >> $log
+	return 1
+}
+setup_nexus_ipc
+
 do_reader_kill=0
 if [ -e /proc/stb/info/boxtype ]; then
 # Set relevant boxtypes to 1 - missing ones are treated as 0.
@@ -83,6 +124,13 @@ if grep -q 'config\.crash\.logtimeformat' @sysconfdir@/enigma2/settings; then
 	export ENIGMA_DEBUG_TIME=`grep "config\.crash\.logtimeformat" @sysconfdir@/enigma2/settings | sed -E "s/^.*=(.*)$/\1/" -`
 fi
 
+# Read storage units once for both core dumps and the debug logger.
+# The default when no setting exists is decimal MB/GB.
+storage_size_units=`awk -F= '
+ BEGIN{res="decimal"};
+ $1 == "config.usage.storage_size_units" {res=$2; exit};
+ END{print res}' @sysconfdir@/enigma2/settings`
+
 # Enable generation of core dumps
 debug_dir=$(sed -n 's/config.crash.debug_path=//p' @sysconfdir@/enigma2/settings)
 	[ -n "${debug_dir}" -a -d "${debug_dir}" ] || debug_dir=/home/root/logs/
@@ -91,12 +139,23 @@ debug_dir=$(sed -n 's/config.crash.debug_path=//p' @sysconfdir@/enigma2/settings
 # The kernel.core_pattern could be set via /etc/sysctl.conf.
 # The size limit could be set via /etc/security/limits.conf.
 if [ "$(grep -i config.crash.coredump=true @sysconfdir@/enigma2/settings)" != "" ]; then
-	COREDUMPSIZE=$((10 * 512 * 4 - 1 * 512 * 4)) # size is in blocks (512 byte) so this sets 10 MB - 1 MB for log files
-	COREDUMPFILE=${debug_dir}%t-enigma2-core.dump
-	if [ "$(grep -i config.crash.sizeloglimit= @sysconfdir@/enigma2/settings | sed 's/config.crash.sizeloglimit=//g')" != "" ]; then
-		COREDUMPSIZE=$(grep -i config.crash.sizeloglimit= @sysconfdir@/enigma2/settings | sed 's/config.crash.sizeloglimit=//g')
-		COREDUMPSIZE=$((${COREDUMPSIZE} * 512 * 4 - 1 * 512 * 4))
+	COREDUMP_LIMIT=`awk -F= '
+ BEGIN{res=10};
+ $1 == "config.crash.sizeloglimit" {res=$2; exit};
+ END{print res}' @sysconfdir@/enigma2/settings`
+	case "$COREDUMP_LIMIT" in
+		''|*[!0-9]*) COREDUMP_LIMIT=10 ;;
+	esac
+	if [ "$COREDUMP_LIMIT" -lt 1 ]; then
+		COREDUMP_LIMIT=1
 	fi
+	# Reserve one MB/MiB for logs. Bash ulimit -c uses 1024-byte blocks.
+	if [ "$storage_size_units" = "binary" ]; then
+		COREDUMPSIZE=$(((COREDUMP_LIMIT - 1) * 1024))
+	else
+		COREDUMPSIZE=$(((COREDUMP_LIMIT - 1) * 1000 * 1000 / 1024))
+	fi
+	COREDUMPFILE=${debug_dir}%t-enigma2-core.dump
 	echo ${COREDUMPFILE} > /proc/sys/kernel/core_pattern
 	ulimit -c ${COREDUMPSIZE}
 fi
@@ -192,11 +251,15 @@ EOP
 
 # Set a new file-size limit
 # We MUST ensure that this is ONLY set for the dblogger - NOT enigma2!!!
-# ulimit uses 1024-byte units, so we must multiply the configured limit
-# (in MB) by 1024
+# ulimit uses 1024-byte blocks. Decimal MB limits must be rounded down
+# to whole blocks so the file never exceeds the selected byte limit.
 #
     new_limit() {
-        lim=$(($1 * 1024))
+        if [ "$storage_size_units" = "binary" ]; then
+            lim=$(($1 * 1024))
+        else
+            lim=$(($1 * 1000 * 1000 / 1024))
+        fi
         ulimit -S -f $lim
     }
 
@@ -242,6 +305,7 @@ EOP
 # handled them above, so set flags to ignore them the first time.
 #
         first_limit=1   # Not yet seen
+        first_units=1   # Initial notifier repeats the setting read above
         first_lpath=1   # Not yet seen
 
         echo "========== Enigma2 log starts =========="
@@ -264,6 +328,15 @@ EOP
                 else
                     debugloglimit=`echo $line |
                          sed -e's/^.*config.crash.debugloglimit=//'`
+                    new_limit $debugloglimit
+                fi
+                ;;
+            CHANGE\ config.usage.storage_size_units=*)
+                if [ $first_units -eq 1 ]; then
+                    first_units=0
+                else
+                    storage_size_units=`echo $line |
+                         sed -e's/^.*config.usage.storage_size_units=//'`
                     new_limit $debugloglimit
                 fi
                 ;;
