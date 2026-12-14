@@ -1,3 +1,4 @@
+#include <initializer_list>
 #include <lib/base/nconfig.h> // access to python config
 #include <lib/base/eerror.h>
 #include <lib/base/estring.h>
@@ -443,6 +444,7 @@ int eDVBServicePMTHandler::getProgramInfo(program &program)
 		int autoaudio_dra = -1;
 		int autoaudio_ac4 = -1;
 		int autoaudio_level = 4;
+		std::vector<int> autoaudio_stream_level(program.audioStreams.size(), 0); /* language priority each stream matched, 0 none */
 
 		std::string configvalue;
 		std::vector<std::string> autoaudio_languages;
@@ -535,8 +537,9 @@ int eDVBServicePMTHandler::getProgramInfo(program &program)
 					audioStreamLanguages += delimiter;
 					while ((pos = audioStreamLanguages.find(delimiter)) != std::string::npos)
 					{
-						if ((*it).find(audioStreamLanguages.substr(0, pos)) != std::string::npos)
+						if (autoLanguageMatch(*it, audioStreamLanguages.substr(0, pos)))
 						{
+							autoaudio_stream_level[i] = x;
 							if (program.audioStreams[i].type == audioStream::atMPEG && (autoaudio_level > x || autoaudio_mpeg == -1))
 								autoaudio_mpeg = i;
 							else if (program.audioStreams[i].type == audioStream::atAC3 && (autoaudio_level > x || autoaudio_ac3 == -1))
@@ -569,7 +572,7 @@ int eDVBServicePMTHandler::getProgramInfo(program &program)
 				int x = 1;
 				for (std::vector<std::string>::iterator it2 = autosub_languages.begin();x <= autosub_level && it2 != autosub_languages.end();x++,it2++)
 				{
-					if ((*it2).find(program.subtitleStreams[i].language_code) != std::string::npos)
+					if (autoLanguageMatch(*it2, program.subtitleStreams[i].language_code))
 					{
 						autosub_level = x;
 						if (program.subtitleStreams[i].subtitling_type >= 0x10)
@@ -592,6 +595,18 @@ int eDVBServicePMTHandler::getProgramInfo(program &program)
 					}
 				}
 			}
+		}
+
+		/* Each codec slot keeps the best stream found for that codec, but
+		 * that can be a lower-priority language than the best match overall:
+		 * German AC3 next to English stereo with English first and German
+		 * second. "Prefer AC3" (or the codec order below) would then pick the
+		 * German track. Only the best-matching language may be selected; the
+		 * codec preferences choose between that language's tracks. */
+		for (int *slot : {&autoaudio_mpeg, &autoaudio_ac3, &autoaudio_ddp, &autoaudio_aache, &autoaudio_aac, &autoaudio_dra, &autoaudio_ac4})
+		{
+			if (*slot != -1 && autoaudio_stream_level[*slot] != autoaudio_level)
+				*slot = -1;
 		}
 
 		bool defaultac3 = eConfigManager::getConfigBoolValue("config.autolanguage.audio_defaultac3");

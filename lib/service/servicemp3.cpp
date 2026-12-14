@@ -6010,7 +6010,7 @@ void eServiceMP3::gstBusCall(GstMessage *msg)
 								int x = 1;
 								for (std::vector<std::string>::iterator it = autoaudio_languages.begin(); x < autoaudio_level && it != autoaudio_languages.end(); x++, it++)
 								{
-									if ((*it).find(m_audioStreams[i].language_code) != std::string::npos)
+									if (autoLanguageMatch(*it, m_audioStreams[i].language_code))
 									{
 										autoaudio = i;
 										autoaudio_level = x;
@@ -7805,7 +7805,7 @@ RESULT eServiceMP3::getCachedSubtitle(struct SubtitleTrack &track)
 				int x = 1;
 				for (std::vector<std::string>::iterator it2 = autosub_languages.begin(); x < autosub_level && it2 != autosub_languages.end(); x++, it2++)
 				{
-					if ((*it2).find(m_subtitleStreams[i].language_code) != std::string::npos)
+					if (autoLanguageMatch(*it2, m_subtitleStreams[i].language_code))
 					{
 						autosub_level = x;
 						m_cachedSubtitleStream = i;
