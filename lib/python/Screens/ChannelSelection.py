@@ -1428,6 +1428,7 @@ class ChannelSelectionEdit:
 			self.buildTitleString()
 			self.servicelist.resetRoot()
 			self.servicelist.l.setHideNumberMarker(config.usage.hide_number_markers.value)
+			self.servicelist.l.setShowInvisible(False)
 			self.servicelist.setCurrent(self.servicelist.getCurrent())
 		else:
 			self.mutableList = self.getMutableList()
@@ -1480,8 +1481,10 @@ class ChannelSelectionEdit:
 		# has run. If l.setMode('MODE_TV') were ever removed above,
 		# "self.servicelist.l.setHideNumberMarker(False)" could be moved
 		# directly to the "else" clause of "def toggleMoveMode".
+		# The invisible entries (e.g. hidden bouquets) are shown too, so they can be moved or removed.
 		if self.movemode:
 			self.servicelist.l.setHideNumberMarker(False)
+			self.servicelist.l.setShowInvisible(True)
 
 		if close:
 			self.cancel()
