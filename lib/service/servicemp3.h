@@ -589,6 +589,9 @@ private:
 	void clearBuffers(bool force=false);
 	ePtr<eTimer> m_passthrough_fix_timer;
 	void forceAudioReset();
+	ePtr<eTimer> m_startup_eac3_flush_timer;
+	int m_startup_eac3_flush_tries;
+	void startupEAC3FlushAttempt();
 	ePtr<eTimer> m_subtitle_clear_buffers_timer;
 	void deferredSubtitleClearBuffers();
 	/* Live DASH recovery: dashdemux2 can die on a manifest/period change (e.g. an

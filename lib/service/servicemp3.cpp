@@ -2505,6 +2505,8 @@ eServiceMP3::eServiceMP3(eServiceReference ref):
 	m_dvb_subtitle_parser = new eDVBSubtitleParser();
 	m_dvb_subtitle_parser->connectNewPage(sigc::mem_fun(*this, &eServiceMP3::newDVBSubtitlePage), m_new_dvb_subtitle_page_connection);
 	m_passthrough_fix_timer = eTimer::create(eApp);
+	m_startup_eac3_flush_timer = eTimer::create(eApp);
+	m_startup_eac3_flush_tries = 0;
 	m_dash_recover_timer = eTimer::create(eApp);
 	m_dash_recover_count = 0;
 	m_dash_recover_last = 0;
@@ -2580,6 +2582,7 @@ eServiceMP3::eServiceMP3(eServiceReference ref):
 	CONNECT(m_pump.recv_msg, eServiceMP3::gstPoll);
 	CONNECT(m_nownext_timer->timeout, eServiceMP3::updateEpgCacheNowNext);
 	CONNECT(m_passthrough_fix_timer->timeout, eServiceMP3::forceAudioReset);
+	CONNECT(m_startup_eac3_flush_timer->timeout, eServiceMP3::startupEAC3FlushAttempt);
 	CONNECT(m_dash_recover_timer->timeout, eServiceMP3::dashRecover);
 
 	m_aspect = m_width = m_height = m_framerate = m_progressive = m_gamma = -1;
@@ -3587,6 +3590,7 @@ RESULT eServiceMP3::stop()
 		m_recording_appsrc = NULL;
 	}
 	m_passthrough_fix_timer->stop();
+	m_startup_eac3_flush_timer->stop();
 	m_dash_recover_timer->stop();
 	/* A switch still waiting on the pipeline to settle - a fresh pipeline
 	 * session starts its own settling from scratch. */
@@ -3739,6 +3743,8 @@ RESULT eServiceMP3::getLength(pts_t &pts)
 
 RESULT eServiceMP3::seekToImpl(pts_t to, bool accurate)
 {
+	/* this seek flushes too - no separate E-AC3 startup flush after it */
+	m_startup_eac3_flush_timer->stop();
 		/* convert pts to nanoseconds */
 	m_last_seek_pos = to * 11111LL;
 	if (!gst_element_seek (m_gst_playbin, m_currentTrickRatio, GST_FORMAT_TIME,
@@ -3973,6 +3979,19 @@ RESULT eServiceMP3::getRawPlayPosition(pts_t &pts)
 			/* most stb's work better when pts is taken by audio but some video must be taken cause
 			 * audio is 0 or invalid */
 			/* avoid taking the audio play position if audio sink is in state NULL */
+			/* E-AC3 (and TrueHD, played as E-AC3) on the Ultimo4K: the audio
+			 * decoder's PTS can run well ahead of what is playing - 12 to 18 s
+			 * at the start and still about 9 s ahead once the sound is running,
+			 * while the video decoder's PTS follows playback from 0 (confirmed
+			 * on device with DD+/Atmos MP4 and MKV files). The audio time made
+			 * the infobar show 17-22 s at the start, or, taken as the startup
+			 * baseline, hold it at 0 for over 15 s. For these tracks take the
+			 * video time, but only while the audio time is more than a second
+			 * ahead of it: everywhere else - other boxes, other codecs, or the
+			 * two in step - the audio time is used exactly as before. */
+			const bool eac3_track = videoSink && m_currentAudioStream >= 0 &&
+				m_currentAudioStream < (int)m_audioStreams.size() &&
+				m_audioStreams[m_currentAudioStream].type == atEAC3;
 			if (audioSink) {
 				eTrace("[eServiceMP3] getRawPlayPosition: emitting get-decoder-time on audioSink");
 				g_signal_emit_by_name(audioSink, "get-decoder-time", &pos);
@@ -3982,6 +4001,13 @@ RESULT eServiceMP3::getRawPlayPosition(pts_t &pts)
 					eTrace("[eServiceMP3] getRawPlayPosition: emitting get-decoder-time on videoSink");
 					g_signal_emit_by_name(videoSink, "get-decoder-time", &pos);
 					eTrace("[eServiceMP3] getRawPlayPosition: get-decoder-time (videoSink) returned pos=%lld", (long long)pos);
+				}
+				else if (eac3_track)
+				{
+					gint64 video_pos = GST_CLOCK_TIME_NONE;
+					g_signal_emit_by_name(videoSink, "get-decoder-time", &video_pos);
+					if (GST_CLOCK_TIME_IS_VALID(video_pos) && pos - video_pos > GST_SECOND)
+						pos = video_pos;
 				}
 				if (GST_CLOCK_TIME_IS_VALID(pos))
 					got_decoder_time = true;
@@ -4158,6 +4184,25 @@ RESULT eServiceMP3::getPlayPosition(pts_t &pts)
 		 * baseline. */
 		m_position_baseline = m_position_baseline_provisional;
 		m_position_baseline_valid = true;
+	}
+
+	/* The reading fell back below the confirmed baseline: a flush that did
+	 * not go through seekToImpl() (the E-AC3 startup flush, a switch flush)
+	 * restarted playback after the baseline was taken - on some files the
+	 * startup flush only lands about 5 s later. The old baseline no longer
+	 * applies and would keep the reported time short by its value for the
+	 * rest of the session (0.4-0.6 s, confirmed on device). This can only
+	 * happen near the start - later readings are far above any startup
+	 * baseline - so capture it again from here, the same as at startup. */
+	if (raw + 9000 < m_position_baseline)
+	{
+		eDebug("[eServiceMP3] position %.3f s fell back below the startup baseline %.3f s, capturing it again",
+			raw / 90000.0, m_position_baseline / 90000.0);
+		m_position_baseline_valid = false;
+		m_position_baseline_provisional = raw;
+		m_position_baseline_first_seen_us = g_get_monotonic_time();
+		pts = 0;
+		return 0;
 	}
 
 	pts = raw - m_position_baseline;
@@ -5423,7 +5468,27 @@ int eServiceMP3::selectAudioStream(int i, bool skipAudioFix)
 	 * either way - cheap, and guards against GStreamer's own selection
 	 * having drifted independently of this bookkeeping.
 	 */
-	const bool isActualAudioSwitch = (i != m_currentAudioStream);
+	/* Before the first selection m_currentAudioStream is still -1 (see
+	 * getCurrentTrack()), while playbin is already playing its own default
+	 * track. Selecting that same track at startup is not a switch: treating
+	 * it as one ran the sink bin's flushing seek right as playback began,
+	 * leaving video running with no audio and a frozen position until the
+	 * user skipped back. */
+	int previous_audio = m_currentAudioStream;
+	if (previous_audio < 0 && m_gst_playbin)
+		g_object_get(G_OBJECT(m_gst_playbin), "current-audio", &previous_audio, NULL);
+	const bool isActualAudioSwitch = (i != previous_audio);
+	/* E-AC3 (DD+/Atmos) is the exception: through the audio sink bin the
+	 * audio decoder runs ahead during PAUSED - its PTS was already at 17-18 s
+	 * when PLAYING began, with the video at 0 (confirmed on device) - and
+	 * the driver's AV sync then holds the sound back for up to about 10 s
+	 * until the video catches up. So the first selection of an E-AC3 track
+	 * gets a flush - see startupEAC3FlushAttempt() - also when the track was
+	 * already known before PLAYING (a remembered track), and every other
+	 * codec starts without. */
+	const bool startupEAC3Flush = !skipAudioFix && m_hdaudio_sinkbin && !m_initial_start &&
+		!m_is_live && !m_sourceinfo.is_dash && m_audioStreams[i].type == atEAC3 &&
+		m_pending_start_position < 0; /* an "&e2startoffset=" seek follows, which flushes by itself */
 
 	/*
 	 * Setting "current-audio" while a streaming thread is stuck inside a
@@ -5439,7 +5504,7 @@ int eServiceMP3::selectAudioStream(int i, bool skipAudioFix)
 	 * recovery, forceAudioReset()) are internal recovery paths that must
 	 * still act immediately, not queue behind this.
 	 */
-	if (!skipAudioFix && i != m_currentAudioStream && !pipelineSettledInPlaying(m_gst_playbin))
+	if (!skipAudioFix && isActualAudioSwitch && !pipelineSettledInPlaying(m_gst_playbin))
 	{
 		eDebug("[eServiceMP3] selectAudioStream: pipeline not settled in PLAYING, deferring switch to stream %d", i);
 		m_audio_switch_deferred = i;
@@ -5645,7 +5710,7 @@ int eServiceMP3::selectAudioStream(int i, bool skipAudioFix)
 			m_currentAudioStream = i;
 			m_event((iPlayableService*)this, evUpdatedInfo);
 			setCacheEntry(true, i);
-			if (isActualAudioSwitch)
+			if (isActualAudioSwitch || startupEAC3Flush)
 			{
 				/* DASH exposes audio and video as separate tracks.  Switching
 				 * current-audio is sufficient; the legacy seek/restart below
@@ -5718,6 +5783,30 @@ int eServiceMP3::selectAudioStream(int i, bool skipAudioFix)
 				 * playing drops that queue, as exteplayer3 does on a switch. */
 				if (m_hdaudio_sinkbin)
 				{
+					/* The very first (automatic) selection at startup: nothing
+					 * has played yet, so there is no old track's queue to drop
+					 * - same reasoning as beginAudioSwitchPauseFlush()'s
+					 * !m_initial_start guard. A flushing seek here, microseconds
+					 * after the pipeline first reached PLAYING, left the audio
+					 * sink without data and the clock stopped (video playing,
+					 * no audio, position frozen) until a manual skip. E-AC3
+					 * needs a flush, but only once the pipeline has settled
+					 * and reports a position: at this point it often has
+					 * neither yet, and the flush was then skipped or deferred
+					 * to a PLAYING transition that never came (a 3-5 s wait on
+					 * some starts, instant on others). */
+					if (startupEAC3Flush)
+					{
+						m_startup_eac3_flush_timer->stop();
+						m_startup_eac3_flush_tries = 0;
+						startupEAC3FlushAttempt();
+						return 0;
+					}
+					if (!m_initial_start)
+					{
+						eDebug("[eServiceMP3] HD audio AC3: startup audio selection, no flush (audio sink bin)");
+						return 0;
+					}
 					eDebug("[eServiceMP3] HD audio AC3: audio switch with short flush (audio sink bin)");
 					if (!flushNearCurrentPosition(switch_pos))
 						eDebug("[eServiceMP3] HD audio AC3: no position, switch without flush");
@@ -5731,6 +5820,46 @@ int eServiceMP3::selectAudioStream(int i, bool skipAudioFix)
 		return 0;
 	}
 	return -1;
+}
+
+/* The startup flush for E-AC3 through the audio sink bin (see
+ * selectAudioStream()'s startupEAC3Flush): flush back to the start of the
+ * stream as soon as the pipeline is settled in PLAYING, checking every
+ * 100 ms for up to 3 s. A seek in the meantime (resume position, user skip)
+ * flushes anyway and cancels this.
+ *
+ * Not at the decoder time: nothing has played yet at this point, but both
+ * dvb sinks run without preroll (sync and async off) and have already been
+ * fed during PAUSED, so the decoder time is far ahead of what is on screen
+ * - 8.7 s, 60 ms after PLAYING, on the Ultimo4K (confirmed on device). A
+ * flush there skipped the start of the file and left getPlayPosition()'s
+ * startup baseline on readings that no longer applied. */
+void eServiceMP3::startupEAC3FlushAttempt()
+{
+	if (!m_gst_playbin || !m_hdaudio_sinkbin)
+		return;
+	if (pipelineSettledInPlaying(m_gst_playbin))
+	{
+		eDebug("[eServiceMP3] HD audio AC3: E-AC3 startup flush to the start (after %d retries)",
+			m_startup_eac3_flush_tries);
+		if (flushNearCurrentPosition(0))
+		{
+			hdAudioSinkBinArmSwitchFlush(m_gst_playbin, 0, m_currentTrickRatio);
+			/* the startup baseline was taken from the readings before the
+			 * flush; take it again from the ones after it. The correction
+			 * itself stays on: the raw decoder time is not zero-based (see
+			 * getPlayPosition()). */
+			m_position_baseline_valid = false;
+			m_position_baseline_provisional = -1;
+		}
+		return;
+	}
+	if (++m_startup_eac3_flush_tries > 30)
+	{
+		eDebug("[eServiceMP3] HD audio AC3: E-AC3 startup flush given up, pipeline not settled");
+		return;
+	}
+	m_startup_eac3_flush_timer->start(100, true);
 }
 
 int eServiceMP3::getCurrentChannel()
