@@ -13,6 +13,7 @@ from Components.Console import Console
 from Components.ServiceAutostart import serviceIsEnabled, setServiceAutostart
 from Components.FileList import MultiFileSelectList
 from Components.Label import Label, MultiColorLabel
+from Components.ScrollLabel import ScrollLabel
 from Components.MenuList import MenuList
 from Components.Network import iNetwork
 from Components.OnlineUpdateCheck import feedsstatuscheck

@@ -129,9 +129,8 @@ def getprocessorTemperature():
 	return tempinfo
 
 
-def df_h(find=None, binary=False):
-
-	# Ubuntu base10/base2 units policy (since 2010): https://wiki.ubuntu.com/UnitsPolicy
+def df_h(find=None, binary=True):
+	# 'binary' remains for compatibility; sizes follow the storage size units setting (MB or MiB).
 
 	# Format of /proc/mounts
 	# The 1st column specifies the device that is mounted.
@@ -154,25 +153,20 @@ def df_h(find=None, binary=False):
 	# f_namemax;  /* Maximum filename length */
 
 	out = []
-	with open("/proc/mounts") as f:
-		for mount in f:
-			fields = mount.split()
-			if len(fields) < 2:
-				continue
-			fs_spec, fs_file = fields[0], fields[1]
-			if find is not None and find != fs_file:
-				continue
-			try:
-				r = statvfs(fs_file)
-			except OSError as err:  # e.g. unreachable network share
-				print(f"[About] df_h statvfs {fs_file} failed: {err}")
-				continue
-			total = r.f_frsize * r.f_blocks
-			free = r.f_frsize * r.f_bfree
-			used = total - free
-			usedpercent = "%d%%" % (100 * used // total if total else 100)  # sanity against ZeroDivisionError if total is 0
-			out.append((fs_spec, bytesToHumanReadable(int(total), binary=binary), bytesToHumanReadable(int(used), binary=binary), bytesToHumanReadable(int(free), binary=binary), usedpercent, fs_file))
+	for mount in open("/proc/mounts").readlines():
+		fs_spec, fs_file, fs_vfstype, fs_mntops, fs_freq, fs_passno = mount.split()
+		if True:  # fs_spec.startswith('/'):  # possible filtering here if necessary
+			if find is None or find == fs_file:
+				total, used, free, percent = filesystemUsage(fs_file)
+				# Local block-device capacity must match Devices Manager;
+				# network and virtual mounts retain their filesystem totals.
+				partition_size = getBlockDeviceSizeBytes(fs_spec)
+				if partition_size is not None:
+					total = partition_size
+				usedpercent = "%d%%" % percent
+				out.append((fs_spec, bytesToHumanReadable(total), bytesToHumanReadable(used), bytesToHumanReadable(free), usedpercent, fs_file))
 	return out
+
 
 def networkBytesToDecimalBits(size_bytes):
 	# Network quantities are decimal bits, never binary storage units.
@@ -270,29 +264,11 @@ class About(AboutBase):
 			bootmode = SystemInfo["canMode12"] and (mode := GetCurrentImageMode()) and _("bootmode = %s") % str(mode) or ""
 			AboutText += (_("Image Slot:\t %s %s") % (part, bootmode)) + "\n"
 
-		skinWidth = getDesktop(0).size().width()
-		skinHeight = getDesktop(0).size().height()
-
 		AboutText += _("Drivers:\t%s\n") % driversDate()
 		AboutText += _("Kernel:\t%s\n") % KERNEL
-		AboutText += _("Samba:\t%s\n") % getVersionFromOpkg("samba")
-		AboutText += _("GStreamer:\t%s\n") % getGStreamerVersionString().replace("GStreamer ", "")
-		AboutText += _("GCC version:\t%s\n") % getGccVersion()
-		AboutText += _("Glibc version:\t%s\n") % getGlibcVersion()
-		AboutText += _("FFmpeg version:\t%s\n") % getVersionFromOpkg("ffmpeg")
 		if fileReadLine("/sys/module/dmxcsa/initstate") == "live":
 			dmxcsaVersion = fileReadLine("/sys/module/dmxcsa/version").title().replace("-", " ")
 			AboutText += _("Software descrambling:\t%s\n") % (f"DmxCSA {dmxcsaVersion}" if dmxcsaVersion else _("No -check dmxcsa installation and Oscam status"))
-		AboutText += _("OpenSSL version:\t%s\n") % getVersionFromOpkg("openssl")
-		if BoxInfo.getItem("rust"):
-			AboutText += _("Rust version:\t%s\n") % str(BoxInfo.getItem("rust"))
-		if BoxInfo.getItem("upx"):
-			AboutText += _("UPX version:\t%s\n") % str(BoxInfo.getItem("upx"))
-		if isPluginInstalled("ServiceApp") and config.plugins.serviceapp.servicemp3.replace.value:
-			AboutText += _("4097 Iptv Player:\t%s\n") % config.plugins.serviceapp.servicemp3.player.value
-		else:
-			AboutText += _("4097 Iptv Player:\tDefault Player\n")
-		AboutText += _("Python:\t%s.%s.%s\n") % (version_info.major, version_info.minor, version_info.micro)
 		AboutText += _("Last E2 Update:\t%s (%s)\n") % (getLastCommitHash(), getLastCommitDate())
 		AboutText += _("E2 (Re)starts:\t%s\n") % config.misc.startCounter.value
 		uptime = getBoxUptime()
@@ -301,14 +277,6 @@ class About(AboutBase):
 		e2uptime = getEnigmaUptime()
 		if e2uptime:
 			AboutText += _("Enigma2 Uptime:\t%s\n") % e2uptime
-		AboutText += _("Skin:\t%s") % config.skin.primary_skin.value[0:-9] + _("  (%s x %s)") % (skinWidth, skinHeight) + "\n"
-
-		fp_version = getFPVersion()
-		if fp_version is None:
-			fp_version = ""
-		elif fp_version != 0:
-			fp_version = _("FP Version:\t%s") % fp_version
-			AboutText += fp_version + "\n"
 
 		if ospath.exists('/sys/firmware/devicetree/base/bolt/tag'):
 			with open("/sys/firmware/devicetree/base/bolt/tag") as f:
@@ -326,7 +294,37 @@ class About(AboutBase):
 					hwVersion = match.group(0)
 				AboutText += _("Hardware Version:\t%s\n") % hwVersion.capitalize()
 
+		AboutText += "\n" + self.addColor(_("Software versions")) + "     " + _("press OK") + "\n"
 		self["AboutScrollLabel"].setText(AboutText)
+
+	def getSoftwareVersionsText(self):
+		AboutText = ""
+		AboutText += _("Samba:\t%s\n") % getVersionFromOpkg("samba")
+		AboutText += _("GStreamer:\t%s\n") % getGStreamerVersionString().replace("GStreamer ", "")
+		AboutText += _("GCC version:\t%s\n") % getGccVersion()
+		AboutText += _("Glibc version:\t%s\n") % getGlibcVersion()
+		AboutText += _("FFmpeg version:\t%s\n") % getVersionFromOpkg("ffmpeg")
+		AboutText += _("OpenSSL version:\t%s\n") % getVersionFromOpkg("openssl")
+		if BoxInfo.getItem("rust"):
+			AboutText += _("Rust version:\t%s\n") % str(BoxInfo.getItem("rust"))
+		if BoxInfo.getItem("upx"):
+			AboutText += _("UPX version:\t%s\n") % str(BoxInfo.getItem("upx"))
+		if isPluginInstalled("ServiceApp") and config.plugins.serviceapp.servicemp3.replace.value:
+			AboutText += _("4097 Iptv Player:\t%s\n") % config.plugins.serviceapp.servicemp3.player.value
+		else:
+			AboutText += _("4097 Iptv Player:\tDefault Player\n")
+		AboutText += _("Python:\t%s.%s.%s\n") % (version_info.major, version_info.minor, version_info.micro)
+		skinWidth = getDesktop(0).size().width()
+		skinHeight = getDesktop(0).size().height()
+		AboutText += _("Skin:\t%s") % config.skin.primary_skin.value[0:-9] + _("  (%s x %s)") % (skinWidth, skinHeight) + "\n"
+
+		fp_version = getFPVersion()
+		if fp_version is None:
+			fp_version = ""
+		elif fp_version != 0:
+			fp_version = _("FP Version:\t%s") % fp_version
+			AboutText += fp_version + "\n"
+		return AboutText
 
 	def showSoftwareVersions(self):
 		self.session.open(AboutSoftwareVersions, self.getSoftwareVersionsText())
