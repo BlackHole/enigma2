@@ -129,8 +129,9 @@ def getprocessorTemperature():
 	return tempinfo
 
 
-def df_h(find=None, binary=True):
-	# 'binary' remains for compatibility; all filesystem sizes use IEC units.
+def df_h(find=None, binary=False):
+
+	# Ubuntu base10/base2 units policy (since 2010): https://wiki.ubuntu.com/UnitsPolicy
 
 	# Format of /proc/mounts
 	# The 1st column specifies the device that is mounted.
@@ -153,20 +154,25 @@ def df_h(find=None, binary=True):
 	# f_namemax;  /* Maximum filename length */
 
 	out = []
-	for mount in open("/proc/mounts").readlines():
-		fs_spec, fs_file, fs_vfstype, fs_mntops, fs_freq, fs_passno = mount.split()
-		if True:  # fs_spec.startswith('/'):  # possible filtering here if necessary
-			if find is None or find == fs_file:
-				total, used, free, percent = filesystemUsage(fs_file)
-				# Local block-device capacity must match Devices Manager;
-				# network and virtual mounts retain their filesystem totals.
-				partition_size = getBlockDeviceSizeBytes(fs_spec)
-				if partition_size is not None:
-					total = partition_size
-				usedpercent = "%d%%" % percent
-				out.append((fs_spec, bytesToHumanReadable(total), bytesToHumanReadable(used), bytesToHumanReadable(free), usedpercent, fs_file))
+	with open("/proc/mounts") as f:
+		for mount in f:
+			fields = mount.split()
+			if len(fields) < 2:
+				continue
+			fs_spec, fs_file = fields[0], fields[1]
+			if find is not None and find != fs_file:
+				continue
+			try:
+				r = statvfs(fs_file)
+			except OSError as err:  # e.g. unreachable network share
+				print(f"[About] df_h statvfs {fs_file} failed: {err}")
+				continue
+			total = r.f_frsize * r.f_blocks
+			free = r.f_frsize * r.f_bfree
+			used = total - free
+			usedpercent = "%d%%" % (100 * used // total if total else 100)  # sanity against ZeroDivisionError if total is 0
+			out.append((fs_spec, bytesToHumanReadable(int(total), binary=binary), bytesToHumanReadable(int(used), binary=binary), bytesToHumanReadable(int(free), binary=binary), usedpercent, fs_file))
 	return out
-
 
 def networkBytesToDecimalBits(size_bytes):
 	# Network quantities are decimal bits, never binary storage units.
@@ -213,6 +219,10 @@ class About(AboutBase):
 			"blue": self.showAboutReleaseNotes,
 			"menu": self.setup,
 		})
+		self["okActions"] = ActionMap(["OkCancelActions"],
+		{
+			"ok": self.showSoftwareVersions,  # TextBox maps OK to close; this map has higher priority
+		}, prio=0)
 
 	def populate(self):
 		Brands = {"bcm": "Broadcom", "hisi": "HiSilicon"}
@@ -318,6 +328,9 @@ class About(AboutBase):
 
 		self["AboutScrollLabel"].setText(AboutText)
 
+	def showSoftwareVersions(self):
+		self.session.open(AboutSoftwareVersions, self.getSoftwareVersionsText())
+
 	def dualBoot(self):
 		rootfs2 = False
 		kernel2 = False
@@ -345,6 +358,13 @@ class About(AboutBase):
 	def setup(self):
 		from Screens.Setup import Setup
 		self.session.openWithCallback(self.populate, Setup, "about")
+
+
+class AboutSoftwareVersions(AboutBase):
+	def __init__(self, session, text):
+		AboutBase.__init__(self, session, labels=True)
+		self.setTitle(_("Software versions"))
+		self["AboutScrollLabel"].setText(text + "\n" + self.addColor(_("press OK to return")) + "\n")  # TextBox maps OK to close
 
 
 class AboutBoxInfo(AboutBase):

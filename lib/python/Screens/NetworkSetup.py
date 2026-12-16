@@ -13,7 +13,6 @@ from Components.Console import Console
 from Components.ServiceAutostart import serviceIsEnabled, setServiceAutostart
 from Components.FileList import MultiFileSelectList
 from Components.Label import Label, MultiColorLabel
-from Components.ScrollLabel import ScrollLabel
 from Components.MenuList import MenuList
 from Components.Network import iNetwork
 from Components.OnlineUpdateCheck import feedsstatuscheck
@@ -52,8 +51,7 @@ class LogBase(TextBox):
 		TextBox.__init__(self, session, label=self.label)
 		self.filename = filename
 		self.console = Console(binary=True)
-		if not isinstance(self.skinName, list):
-			self.skinName = [self.skinName]
+		self.skinName = [self.__class__.__name__]
 		if "NetworkInadynLog" not in self.skinName:
 			self.skinName.append("NetworkInadynLog")
 		self.setTitle(_("Log"))
