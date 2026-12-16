@@ -142,7 +142,8 @@ class ResumePoints():
 				pos = seek.getPlayPosition()
 				if not pos[0]:
 					sref = ref.toString()
-					sl = x[1] if (x := seek.getLength()) else None
+					x = seek.getLength()
+					sl = x[1] if x and not x[0] and x[1] > 0 else None  # None: length unknown, not 0
 					self.resumePointCache[sref] = [int(time()), pos[1], sl]
 					self.saveResumePoints()
 
@@ -1275,8 +1276,11 @@ class InfoBarNumberZap:
 		if reply:
 			if config.usage.panicbutton.value:
 				if self.session.pipshown:
-					del self.session.pip
-					self.session.pipshown = False
+					if self.servicelist.dopipzap:
+						self.servicelist.togglePipzap()
+					if self.session.pipshown:
+						del self.session.pip
+						self.session.pipshown = False
 				self.servicelist.history_tv = []
 				self.servicelist.history_radio = []
 				self.servicelist.history = self.servicelist.history_tv
@@ -4799,8 +4803,11 @@ class InfoBarHdmi:
 				self.session.pip.playService(eServiceReference('8192:0:1:0:0:0:0:0:0:0:'))
 				self.session.pip.servicePath = self.servicelist.getCurrentServicePath()
 			else:
+				if self.servicelist.dopipzap:
+					self.servicelist.togglePipzap()
 				self.session.pipshown = False
-				del self.session.pip
+				if hasattr(self.session, "pip"):
+					del self.session.pip
 
 	def HDMIIn(self):
 		slist = self.servicelist
@@ -4831,8 +4838,11 @@ class InfoBarHdmi:
 				self.session.pip.playService(eServiceReference('8192:0:1:0:0:0:0:0:0:0:'))
 			else:
 				self.hdmi_enabled_pip = False
+				if self.servicelist.dopipzap:
+					self.servicelist.togglePipzap()
 				self.session.pipshown = False
-				del self.session.pip
+				if hasattr(self.session, "pip"):
+					del self.session.pip
 
 	def HDMIInFull(self):
 		slist = self.servicelist
