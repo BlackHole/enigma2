@@ -142,7 +142,8 @@ class ResumePoints():
 				pos = seek.getPlayPosition()
 				if not pos[0]:
 					sref = ref.toString()
-					sl = x[1] if (x := seek.getLength()) else None
+					x = seek.getLength()
+					sl = x[1] if x and not x[0] and x[1] > 0 else None  # None: length unknown, not 0
 					self.resumePointCache[sref] = [int(time()), pos[1], sl]
 					self.saveResumePoints()
 

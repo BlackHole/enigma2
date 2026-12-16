@@ -123,52 +123,28 @@ def lastPlayPosFromCache(ref):
 
 
 def moviePlayState(cutsFileName, ref, length):
-	"""Returns None, 0..100 for percentage"""
+	"""Returns 0..100 for percentage, 0 for unseen"""
+	lastPosition = None
 	try:
-		# read the cuts file first
-		f = open(cutsFileName, 'rb')
-		lastPosition = None
-		while True:
-			data = f.read(cutsParser.size)
-			if len(data) < cutsParser.size:
-				break
-			cut, cutType = cutsParser.unpack(data)
-			if cutType == 3:  # undocumented, but 3 appears to be the stop
-				lastPosition = cut
-		f.close()
-		# See what we have in RAM (it might help)
-		last = lastPlayPosFromCache(ref)
-		if last:
-			# Get the cut point from the cache if not in the file
-			lastPosition = last[1]
-			# Get the length from the cache
+		with open(cutsFileName, 'rb') as f:  # read the cuts file first
+			while len(data := f.read(cutsParser.size)) == cutsParser.size:
+				cut, cutType = cutsParser.unpack(data)
+				if cutType == 3:  # undocumented, but 3 appears to be the stop
+					lastPosition = cut
+	except OSError:
+		pass
+	length = length * 90000 if length and length > 0 else 0  # seconds -> pts
+	if last := lastPlayPosFromCache(ref):  # what we have in RAM wins
+		lastPosition = last[1]
+		if last[2] and last[2] > 0:  # stored length is 0 or None if the service did not know it
 			length = last[2]
-		else:
-			if length and (length > 0):
-				length = length * 90000
-			else:
-				if lastPosition:
-					return 50
-		if lastPosition is None:
-			# Unseen movie
-			return 0
-		if lastPosition >= length:
-			return 100
-		return (100 * lastPosition) // length
-	except:
-		last = lastPlayPosFromCache(ref)
-		if last:
-			lastPosition = last[1]
-			if not length or (length < 0):
-				length = last[2]
-			if length:
-				if lastPosition >= length:
-					return 100
-				return (100 * lastPosition) // length
-			else:
-				if lastPosition:
-					return 50
-		return 0
+	if not lastPosition or lastPosition < 900000:
+		return 0  # unseen: less than 10 seconds played (the resume threshold) only checked the file plays
+	if not length:
+		return 50  # played, length unknown
+	if lastPosition >= length:
+		return 100
+	return max((100 * lastPosition) // length, 1)  # played past 10 s: not unseen, even if less than 1%
 
 
 def resetMoviePlayState(cutsFileName, ref=None):
