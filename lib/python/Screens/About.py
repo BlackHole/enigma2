@@ -20,7 +20,7 @@ from Screens.GitCommitInfo import CommitInfo
 from Screens.Screen import Screen, ScreenSummary
 from Screens.SoftwareUpdate import UpdatePlugin
 from Screens.TextBox import TextBox
-from Tools.Directories import fileHas, fileReadLine, fileReadLines, isPluginInstalled
+from Tools.Directories import fileHas, fileExists, fileReadLine, fileReadLines, isPluginInstalled
 from Tools.Hex2strColor import ColorizeText
 from Tools.Multiboot import GetCurrentImageMode
 from Tools.StbHardware import getFPVersion
@@ -268,7 +268,7 @@ class About(AboutBase):
 		AboutText += _("Kernel:\t%s\n") % KERNEL
 		if fileReadLine("/sys/module/dmxcsa/initstate") == "live":
 			dmxcsaVersion = fileReadLine("/sys/module/dmxcsa/version").title().replace("-", " ")
-			AboutText += _("Software descrambling:\t%s\n") % (f"DmxCSA {dmxcsaVersion}" if dmxcsaVersion else _("No -check dmxcsa installation and Oscam status"))
+			AboutText += _("Software Descrambling:\t%s\n") % (f"DmxCSA {dmxcsaVersion}" if dmxcsaVersion else _("No -check dmxcsa installation and Oscam status"))
 		AboutText += _("Last E2 Update:\t%s (%s)\n") % (getLastCommitHash(), getLastCommitDate())
 		AboutText += _("E2 (Re)starts:\t%s\n") % config.misc.startCounter.value
 		uptime = getBoxUptime()
@@ -294,30 +294,29 @@ class About(AboutBase):
 					hwVersion = match.group(0)
 				AboutText += _("Hardware Version:\t%s\n") % hwVersion.capitalize()
 
-		AboutText += "\n" + self.addColor(_("Software versions")) + "     " + _("press OK") + "\n"
+		AboutText += "\n" + self.addColor(_("Software Versions")) + "     " + _("Press OK") + "\n"
 		self["AboutScrollLabel"].setText(AboutText)
 
 	def getSoftwareVersionsText(self):
 		AboutText = ""
-		AboutText += _("Samba:\t%s\n") % getVersionFromOpkg("samba")
+		AboutText += _("Python:\t%s.%s.%s\n") % (version_info.major, version_info.minor, version_info.micro)
 		AboutText += _("GStreamer:\t%s\n") % getGStreamerVersionString().replace("GStreamer ", "")
-		AboutText += _("GCC version:\t%s\n") % getGccVersion()
-		AboutText += _("Glibc version:\t%s\n") % getGlibcVersion()
 		AboutText += _("FFmpeg version:\t%s\n") % getVersionFromOpkg("ffmpeg")
 		AboutText += _("OpenSSL version:\t%s\n") % getVersionFromOpkg("openssl")
-		if BoxInfo.getItem("rust"):
-			AboutText += _("Rust version:\t%s\n") % str(BoxInfo.getItem("rust"))
-		if BoxInfo.getItem("upx"):
-			AboutText += _("UPX version:\t%s\n") % str(BoxInfo.getItem("upx"))
+		AboutText += _("Samba:\t%s\n") % getVersionFromOpkg("samba")
 		if isPluginInstalled("ServiceApp") and config.plugins.serviceapp.servicemp3.replace.value:
 			AboutText += _("4097 Iptv Player:\t%s\n") % config.plugins.serviceapp.servicemp3.player.value
 		else:
 			AboutText += _("4097 Iptv Player:\tDefault Player\n")
-		AboutText += _("Python:\t%s.%s.%s\n") % (version_info.major, version_info.minor, version_info.micro)
+		AboutText += _("GCC version:\t%s\n") % getGccVersion()
+		AboutText += _("Glibc version:\t%s\n") % getGlibcVersion()
+		if BoxInfo.getItem("rust"):
+			AboutText += _("Rust version:\t%s\n") % str(BoxInfo.getItem("rust"))
+		if BoxInfo.getItem("upx"):
+			AboutText += _("UPX version:\t%s\n") % str(BoxInfo.getItem("upx"))
 		skinWidth = getDesktop(0).size().width()
 		skinHeight = getDesktop(0).size().height()
 		AboutText += _("Skin:\t%s") % config.skin.primary_skin.value[0:-9] + _("  (%s x %s)") % (skinWidth, skinHeight) + "\n"
-
 		fp_version = getFPVersion()
 		if fp_version is None:
 			fp_version = ""
@@ -361,8 +360,8 @@ class About(AboutBase):
 class AboutSoftwareVersions(AboutBase):
 	def __init__(self, session, text):
 		AboutBase.__init__(self, session, labels=True)
-		self.setTitle(_("Software versions"))
-		self["AboutScrollLabel"].setText(text + "\n" + self.addColor(_("press OK to return")) + "\n")  # TextBox maps OK to close
+		self.setTitle(_("Software Versions"))
+		self["AboutScrollLabel"].setText(text + "\n" + self.addColor(_("Press OK to Return")) + "\n")  # TextBox maps OK to close
 
 
 class AboutBoxInfo(AboutBase):
