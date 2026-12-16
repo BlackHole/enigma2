@@ -433,6 +433,7 @@ public:
 		sIsScrambled,		/* live DVB: 1 = the packets of the video (or audio) PID carry the scrambling flag right now, 0 = they are clear, 2 = being determined (no packet seen yet), -1 = not available or not known */
 		sVideoBitrate,		/* measured live bitrate of the video stream in kbit/s (servicemp3; -1 = not available) */
 		sAudioBitrate,		/* same for the currently selected audio stream */
+		sIsRecoveringStream,	/* 1 while timeshift playback is held for stream recovery */
 
 		sUser = 0x100
 	};
@@ -693,6 +694,10 @@ public:
 	virtual RESULT saveTimeshiftFile()=0;
 	virtual std::string getTimeshiftFilename()=0;
 	virtual void switchToLive()=0;
+	// Opt-in recovery for plugin-owned external-audio synchronization buffers.
+	virtual RESULT setTimeshiftSyncEnabled(bool /*enabled*/) { return -1; }
+	// Incoming and decoded timestamps in the same 90 kHz stream clock domain.
+	virtual RESULT getTimeshiftDelay(pts_t &SWIG_NAMED_OUTPUT(delay)) { delay = 0; return -1; }
 };
 SWIG_TEMPLATE_TYPEDEF(ePtr<iTimeshiftService>, iTimeshiftServicePtr);
 
