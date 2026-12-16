@@ -10,6 +10,8 @@
 
 #include <lib/service/servicedvb.h>
 
+// Forward declaration
+
 class eDVBServiceRecord: public eDVBServiceBase,
 	public iRecordableService,
 	public iStreamableService,
@@ -65,6 +67,7 @@ private:
 	int m_target_fd;
 	int m_streaming;
 	int m_last_event_id;
+
 
 	int doPrepare();
 	int doRecord();

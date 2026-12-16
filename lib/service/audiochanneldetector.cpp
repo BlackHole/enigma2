@@ -3,6 +3,7 @@
 #include <lib/dvb/pmtparse.h>
 #include <lib/base/eerror.h>
 
+#include <unistd.h>
 #include <cstring>
 #include <cerrno>
 
@@ -832,7 +833,7 @@ void eDVBAudioChannelDetector::tryDetect()
 	// from byte 0 every single time. That's quadratic in the accumulated
 	// size, up to MAX_CAPTURE_BYTES (1MB): slow enough on embedded CPUs to
 	// stall the whole process for several seconds, blocking the reactor
-	// this runs on (PES reader / socket notifier callbacks) along with
+	// this runs on (PES reader callbacks) along with
 	// everything else - remote control input included.
 	//
 	// Re-scanning only from m_scanned - RESCAN_MARGIN keeps this roughly

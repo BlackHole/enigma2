@@ -156,7 +156,7 @@ void ePMTClient::clientTLVReceived(unsigned char *tag, int length, unsigned char
 			if (displayText)
 			{
 				strncat(displayText, (const char*)value, length);
-				strncat(displayText, "\n", 1);
+				strcat(displayText, "\n");
 			}
 			break;
 		case 0x05: /* text last */
@@ -270,9 +270,10 @@ int eDVBCAHandler::registerService(const eServiceReferenceDVB &ref, int adapter,
 	{
 		caservice = (services[ref] = new eDVBCAService(ref));
 		caservice->setAdapter(adapter);
-		eDebug("[eDVBCAService] new service %s", ref.toString().c_str() );
+		eDebug("[eDVBCAHandler] new service %s", ref.toString().c_str() );
 	}
 	caservice->addServiceType(servicetype);
+	++caservice->m_users;
 
 	int loops = demux_nums[0] != demux_nums[1] ? 2 : 1;
 	for (int i = 0; i < loops; ++i)
@@ -288,11 +289,11 @@ int eDVBCAHandler::registerService(const eServiceReferenceDVB &ref, int adapter,
 		if (iter < max_demux_slots)
 		{
 			caservice->setUsedDemux(iter, demux_nums[i] & 0xFF);
-			eDebug("[eDVBCAService] add demux %d to slot %d service %s", demux_nums[i] & 0xFF, iter, ref.toString().c_str());
+			eDebug("[eDVBCAHandler] add demux %d to slot %d service %s", demux_nums[i] & 0xFF, iter, ref.toString().c_str());
 		}
 		else
 		{
-			eDebug("[eDVBCAService] no more demux slots free for service %s!!", ref.toString().c_str());
+			eDebug("[eDVBCAHandler] no more demux slots free for service %s!!", ref.toString().c_str());
 			return -1;
 		}
 	}
@@ -319,13 +320,15 @@ int eDVBCAHandler::unregisterService(const eServiceReferenceDVB &ref, int adapte
 	CAServiceMap::iterator it = services.find(ref);
 	if (it == services.end())
 	{
-		eDebug("[eDVBCAService] try to unregister non registered %s", ref.toString().c_str());
+		eDebug("[eDVBCAHandler] try to unregister non registered %s", ref.toString().c_str());
 		return -1;
 	}
 	else
 	{
 		eDVBCAService *caservice = it->second;
 		caservice->removeServiceType(servicetype);
+		if (caservice->m_users > 0)
+			--caservice->m_users;
 
 		int loops = demux_nums[0] != demux_nums[1] ? 2 : 1;
 		for (int i = 0; i < loops; ++i)
@@ -338,7 +341,7 @@ int eDVBCAHandler::unregisterService(const eServiceReferenceDVB &ref, int adapte
 				{
 					if (!freed && caservice->getUsedDemux(iter) == demux_nums[i])
 					{
-						eDebug("[eDVBCAService] free slot %d demux %d for service %s", iter, demux_nums[i], caservice->toString().c_str());
+						eDebug("[eDVBCAHandler] free slot %d demux %d for service %s", iter, demux_nums[i], caservice->toString().c_str());
 						caservice->setUsedDemux(iter, 0xFF);
 						freed = true;
 					}
@@ -352,11 +355,15 @@ int eDVBCAHandler::unregisterService(const eServiceReferenceDVB &ref, int adapte
 			}
 			if (!freed)
 			{
-				eDebug("[eDVBCAService] couldn't free demux slot for demux %d", demux_nums[i]);
+				eDebug("[eDVBCAHandler] couldn't free demux slot for demux %d", demux_nums[i]);
 			}
 			if (i || loops == 1)
 			{
-				if (!used_demux_slots)  // no more used.. so we remove it
+				/* a leaked demux slot (register/free demux numbers differing) must
+				 * not keep the service alive */
+				if (used_demux_slots && !caservice->m_users)
+					eDebug("[eDVBCAHandler] service %s has no users left but %d demux slots still marked, removing anyway", caservice->toString().c_str(), used_demux_slots);
+				if (!used_demux_slots || !caservice->m_users)  // no more used.. so we remove it
 				{
 					delete it->second;
 					services.erase(it);
@@ -378,7 +385,7 @@ int eDVBCAHandler::unregisterService(const eServiceReferenceDVB &ref, int adapte
 					}
 					else
 					{
-						eDebug("[eDVBCAService] can not send updated demux info");
+						eDebug("[eDVBCAHandler] can not send updated demux info");
 					}
 				}
 			}
@@ -421,22 +428,15 @@ void eDVBCAHandler::distributeCAPMT()
 		if (client_it->state() == eSocket::Connection)
 		{
 			/*
-			 * Collect services that have a valid CAPMT (buildCAPMT was called).
-			 * Services with m_version == -1 have never had their PMT processed,
-			 * so their m_capmt buffer holds no CAPMT yet.
-			 * Sending that would corrupt the protocol stream.
+			 * Only services whose PMT was processed have a CAPMT: with
+			 * m_version == -1 the m_capmt buffer was never built.
 			 */
 			std::vector<eDVBCAService*> ready_services;
 			for (CAServiceMap::iterator it = services.begin(); it != services.end(); ++it)
 			{
 				if (it->second->getCAPMTVersion() >= 0)
-				{
 					ready_services.push_back(it->second);
-				}
 			}
-
-			if (ready_services.empty()) continue;
-
 			for (size_t idx = 0; idx < ready_services.size(); ++idx)
 			{
 				unsigned char list_management = (idx == 0) ? LIST_FIRST : LIST_MORE;
@@ -523,9 +523,8 @@ void eDVBCAHandler::handlePMT(const eServiceReferenceDVB &ref, ePtr<eDVBService>
 }
 
 eDVBCAService::eDVBCAService(const eServiceReferenceDVB &service)
-	: eUnixDomainSocket(eApp), m_service(service), m_adapter(0), m_service_type_mask(0), m_prev_build_hash(0), m_crc32(0), m_version(-1), m_retryTimer(eTimer::create(eApp))
+	: eUnixDomainSocket(eApp), m_service(service), m_adapter(0), m_service_type_mask(0), m_prev_build_hash(0), m_crc32(0), m_version(-1), m_retryTimer(eTimer::create(eApp)), m_users(0)
 {
-	close(); // Don't keep the unconnected socket in the poll set; connectToPath() recreates it when needed
 	memset(m_used_demux, 0xFF, sizeof(m_used_demux));
 	memset(m_capmt, 0, sizeof(m_capmt));
 	CONNECT(connectionClosed_, eDVBCAService::connectionLost);
@@ -534,7 +533,7 @@ eDVBCAService::eDVBCAService(const eServiceReferenceDVB &service)
 
 eDVBCAService::~eDVBCAService()
 {
-	eDebug("[eDVBCAService] free service %s", m_service.toString().c_str());
+	eDebug("[eDVBCAHandler] free service %s", m_service.toString().c_str());
 }
 
 std::string eDVBCAService::toString()
@@ -621,7 +620,7 @@ int eDVBCAService::buildCAPMT(eTable<ProgramMapSection> *ptr)
 
 	if (data_demux == -1)
 	{
-		eDebug("[eDVBCAService] no data demux found for service %s", m_service.toString().c_str());
+		eDebug("[eDVBCAHandler] no data demux found for service %s", m_service.toString().c_str());
 		return -1;
 	}
 
@@ -666,14 +665,14 @@ int eDVBCAService::buildCAPMT(eTable<ProgramMapSection> *ptr)
 		crc = (*i)->getCrc32();
 		if (build_hash == m_prev_build_hash && crc == m_crc32)
 		{
-			eDebug("[eDVBCAService] don't build/send the same CA PMT twice");
+			eDebug("[eDVBCAHandler] don't build/send the same CA PMT twice");
 			return -1;
 		}
 		CaProgramMapSection capmt(*i++, m_prev_build_hash ? LIST_UPDATE : LIST_ONLY, CMD_OK_DESCRAMBLING);
 
 		while( i != ptr->getSections().end() )
 		{
-//			eDebug("[eDVBCAService] append");
+//			eDebug("[eDVBCAHandler] append");
 			capmt.append(*i++);
 		}
 
@@ -774,7 +773,7 @@ int eDVBCAService::buildCAPMT(ePtr<eDVBService> &dvbservice)
 
 	if (data_demux == -1)
 	{
-		eDebug("[eDVBCAService] no data demux found for service %s", m_service.toString().c_str());
+		eDebug("[eDVBCAHandler] no data demux found for service %s", m_service.toString().c_str());
 		return -1;
 	}
 

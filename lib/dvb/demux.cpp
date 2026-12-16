@@ -1067,12 +1067,7 @@ int eDVBRecordFileThread::asyncWrite(int len)
 	suseconds_t diff;
 	gettimeofday(&starttime, NULL);
 #endif
-	int parse_result = m_ts_parser.parseData(m_current_offset, m_buffer, len);
-	if (parse_result == -2)
-	{
-		m_event(eFilePushThreadRecorder::evtStreamCorrupt);
-		return len;
-	}
+	m_ts_parser.parseData(m_current_offset, m_buffer, len);
 
 #ifdef SHOW_WRITE_TIME
 	gettimeofday(&now, NULL);
@@ -1168,9 +1163,7 @@ int eDVBRecordFileThread::_syncWrite(int len, bool parse)
 		return -1;
 	}
 	if (parse)
-	{
 		m_ts_parser.parseData(m_current_offset, src, len);
-	}
 
 	// AIO writes use explicit offsets and never move the file position, so a
 	// recording that switches from AIO to sync writes would otherwise start
@@ -1683,19 +1676,10 @@ void eDVBTSRecorder::filepushEvent(int event)
 	case eFilePushThread::evtWriteError:
 		m_event(eventWriteError);
 		break;
-	case eFilePushThreadRecorder::evtStreamCorrupt:
-		eDebug("[eDVBTSRecorder] Stream corruption detected, emitting signal!");
-		m_event(eventStreamCorrupt);
-		break;
 	}
 }
 
 void eDVBTSRecorder::setServiceFilter(int serviceId, int pmtPid, bool shared)
 {
 	m_thread->setServiceFilter(serviceId, pmtPid, shared);
-}
-
-void eDVBTSRecorder::setMinWrite(size_t size)
-{
-	m_thread->setMinWrite(size);
 }

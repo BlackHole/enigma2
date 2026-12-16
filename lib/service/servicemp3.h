@@ -489,6 +489,9 @@ private:
 	bufferInfo m_bufferInfo;
 	errorInfo m_errorInfo;
 	std::string m_download_buffer_path;
+		/* playing through the connection of a recording of this url, see eServiceMP3Record::attachPlayer() */
+	bool m_watch_recording;
+	GstElement *m_recording_appsrc;
 	eServiceMP3(eServiceReference ref);
 	sigc::signal<void(iPlayableService*,int)> m_event;
 	enum
@@ -586,6 +589,9 @@ private:
 	void clearBuffers(bool force=false);
 	ePtr<eTimer> m_passthrough_fix_timer;
 	void forceAudioReset();
+	ePtr<eTimer> m_startup_eac3_flush_timer;
+	int m_startup_eac3_flush_tries;
+	void startupEAC3FlushAttempt();
 	ePtr<eTimer> m_subtitle_clear_buffers_timer;
 	void deferredSubtitleClearBuffers();
 	/* Live DASH recovery: dashdemux2 can die on a manifest/period change (e.g. an

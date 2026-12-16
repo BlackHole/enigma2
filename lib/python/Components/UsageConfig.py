@@ -1286,22 +1286,39 @@ def InitUsageConfig():
 	config.oscaminfo.password = ConfigPassword(default="password", fixed_size=False)
 	config.oscaminfo.ip = ConfigIP(default=[127, 0, 0, 1], auto_jump=True)
 	config.oscaminfo.port = ConfigInteger(default=16002, limits=(1, 65535))
+	config.oscaminfo.https = ConfigYesNo(default=False)
 	config.oscaminfo.intervall = ConfigSelectionNumber(min=1, max=600, stepwidth=1, default=10, wraparound=True)
 	config.misc.softcams = ConfigSelection(default="None", choices=[(x, _(x)) for x in CamControl("softcam").getList()])
 	config.misc.softcamrestarts = ConfigSelection(default="", choices=[
 		("", _("Don't restart")),
 		("s", _("Restart softcam"))])
+
+	def setSoftCSAEnabled(configElement):
+		if SystemInfo["HasSoftCSA"]:
+			fileWriteLine("/sys/module/dmxcsa/parameters/enabled", "1" if configElement.value else "0")
+
 	def setSoftCSAPlaybackDelay(configElement):
 		if SystemInfo["HasSoftCSA"]:
-			fileWriteLine("/sys/module/dmxcsa/parameters/delay", str(configElement.value), source="UsageConfig")
+			fileWriteLine("/sys/module/dmxcsa/parameters/delay", str(configElement.value))
+
+	def setSoftCSABufferTime(configElement):
+		if os.path.exists("/sys/module/dmxcsa/parameters/prebuffer"):
+			fileWriteLine("/sys/module/dmxcsa/parameters/prebuffer", str(configElement.value))
 
 	config.misc.softcsa = ConfigSubsection()
+	config.misc.softcsa.enabled = ConfigYesNo(default=True)
 	config.misc.softcsa.playbackDelay = ConfigSelection(
 		default=-1,
 		choices=[(0, _("Disabled")), (-1, _("Automatic"))] + [(x, _("%d ms") % x) for x in list(range(250, 2001, 250)) + list(range(2500, 5001, 500))]
 	)
-	config.misc.softcsa.playbackDelay.addNotifier(setSoftCSAPlaybackDelay)
+	config.misc.softcsa.bufferTime = ConfigSelection(
+		default=0,
+		choices=[(0, _("Disabled"))] + [(x, _("%d ms") % x) for x in range(100, 2001, 100)]
+	)
 	config.misc.softcsa.notifications = ConfigYesNo(default=True)
+	config.misc.softcsa.enabled.addNotifier(setSoftCSAEnabled)
+	config.misc.softcsa.playbackDelay.addNotifier(setSoftCSAPlaybackDelay)
+	config.misc.softcsa.bufferTime.addNotifier(setSoftCSABufferTime)
 
 	config.misc.softcam_streamrelay_url = ConfigIP(default=[127, 0, 0, 1], auto_jump=True)
 	config.misc.softcam_streamrelay_port = ConfigInteger(default=17999, limits=(1, 65535))

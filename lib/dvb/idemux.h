@@ -47,8 +47,6 @@ public:
 	virtual RESULT getCurrentPCR(pts_t &pcr) = 0;
 	virtual RESULT getFirstPTS(pts_t &pts) = 0;
 
-	// Set write accumulation threshold (0 = continuous writing)
-	virtual void setMinWrite(size_t size) = 0;
 	// Single-service output only. Other demux implementations may leave PSI unchanged.
 	virtual void setServiceFilter(int serviceId, int pmtPid, bool shared) { }
 
@@ -60,7 +58,6 @@ public:
 		eventReachedBoundary,
 				/* the programmed boundary was reached. you might set a new target fd. you can close the */
 				/* old one. */
-		eventStreamCorrupt
 	};
 	virtual RESULT connectEvent(const sigc::slot<void(int)> &event, ePtr<eConnection> &conn)=0;
 };

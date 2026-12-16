@@ -101,6 +101,7 @@ public:
 
 class eDVBCAService: public eUnixDomainSocket
 {
+	friend class eDVBCAHandler;
 	eServiceReferenceDVB m_service;
 	uint8_t m_used_demux[32];
 	uint8_t m_adapter;
@@ -110,6 +111,7 @@ class eDVBCAService: public eUnixDomainSocket
 	int m_version;
 	unsigned char m_capmt[2048];
 	ePtr<eTimer> m_retryTimer;
+	int m_users; // register/unregister refcount, independent of demux slot bookkeeping
 public:
 	eDVBCAService(const eServiceReferenceDVB &service);
 	~eDVBCAService();

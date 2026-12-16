@@ -10,7 +10,9 @@
 #   - the last feasible value stays on screen until a new valid one arrives
 #     (it only becomes 0 on a new zap)
 #
-# One measurement is shared by all widgets using this converter.
+# One measurement is shared by all widgets using this converter. The service only counts what
+# is asked for: the audio bitrate is polled only while a widget shows it (Audio, AudioValue,
+# Both), so no filter sits on the audio PID otherwise (dmxcsa on vuultimo4k: audio drop outs).
 #
 # Usage in a skin:
 #   <widget source="session.CurrentService" render="Label" ...>
@@ -57,6 +59,12 @@ class BitrateEngine:
 		if not self.users:
 			self.stop()
 
+	def wantsAudio(self):
+		return any(user.type in (BitrateInfo.AUDIO, BitrateInfo.AUDIO_VALUE, BitrateInfo.BOTH) for user in self.users)
+
+	def wantsVideo(self):
+		return any(user.type != BitrateInfo.AUDIO and user.type != BitrateInfo.AUDIO_VALUE for user in self.users)
+
 	def notify(self):
 		for user in self.users[:]:
 			user.refresh()
@@ -79,6 +87,7 @@ class BitrateEngine:
 		self.stop()
 		self.sref = sref
 		self.running = True
+		self.pollRaw = 0
 		self.pollHist = [[], []]
 		self.pollRaw = 0
 		self.pollTimer.start(1000, False)
@@ -96,8 +105,9 @@ class BitrateEngine:
 		if not service:
 			return
 		info = service.info()
-		v = info.getInfo(iServiceInformation.sVideoBitrate)
-		a = info.getInfo(iServiceInformation.sAudioBitrate)
+		# a counter the service is not asked for gives its demux filter back after a few seconds
+		v = info.getInfo(iServiceInformation.sVideoBitrate) if self.wantsVideo() else -1
+		a = info.getInfo(iServiceInformation.sAudioBitrate) if self.wantsAudio() else -1
 		# trace of the raw values every 10 s: -1 = the service has no counter for that stream,
 		# 0 = it has one but has seen no data in the last second, otherwise the kbit/s it measured
 		self.pollRaw += 1

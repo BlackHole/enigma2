@@ -15,6 +15,47 @@ if [ -x @sysconfdir@/enigma2/startup.sh ]; then
 	@sysconfdir@/enigma2/startup.sh
 fi
 
+# Nexus IPC for chroot-style multiboot (EGAMIBoot, NeoBoot, OpenMultiboot, ...).
+# On Broadcom Nexus boxes (Vu+ 4K etc.) enigma2 joins nxserver - run by
+# dvb_server/nxserver - through the Unix socket "nxserver_ipc". When enigma2
+# runs chrooted into an image on another device while the Nexus server keeps
+# running in the host image, that socket sits in the host's tmp, which the
+# chroot cannot see. libnxclient reads the socket directory from
+# $nexus_ipc_dir, and NxClient_Join() runs while enigma2 is being constructed
+# (gEGLDC/gRC AutoInit), before StartEnigma.py, so the variable must be in
+# the environment before the binary starts.
+# Normal, kexec and switch_root boots share PID 1's root: nothing is done there.
+setup_nexus_ipc() {
+	[ -n "$nexus_ipc_dir" ] && return 0                 # already set (e.g. by startup.sh)
+	# Only act when PID 1's root is readable and differs from ours (chrooted).
+	local initroot
+	initroot=$(stat -L -c '%d:%i' /proc/1/root 2>/dev/null) || return 0
+	[ "$initroot" = "$(stat -c '%d:%i' /)" ] && return 0
+	local log=/tmp/nexus-ipc.log dir=/tmp/nexus-ipc-host sub pid i
+	for i in $(seq 1 30); do
+		for pid in $(pidof dvb_server nxserver 2>/dev/null); do
+			[ /proc/$pid/root -ef / ] && continue            # same root: socket already visible
+			for sub in var/volatile/tmp tmp var/run; do
+				[ -S "/proc/$pid/root/$sub/nxserver_ipc" ] || continue
+				mkdir -p "$dir"
+				mountpoint -q "$dir" || mount --bind "/proc/$pid/root/$sub" "$dir" || continue
+				if [ -S "$dir/nxserver_ipc" ]; then
+					export nexus_ipc_dir="$dir"
+					echo "$(date) nexus_ipc_dir=$dir (pid $pid, /$sub, ${i}s)" >> $log
+					return 0
+				fi
+				umount "$dir" 2>/dev/null                    # stale/wrong mount: retry cleanly
+			done
+		done
+		# No Nexus server process at all after a few seconds: not a Nexus box.
+		[ $i -ge 5 ] && [ -z "$(pidof dvb_server nxserver 2>/dev/null)" ] && break
+		sleep 1
+	done
+	echo "$(date) chrooted but no reachable nxserver_ipc; enigma2 starts without nexus_ipc_dir" >> $log
+	return 1
+}
+setup_nexus_ipc
+
 do_reader_kill=0
 if [ -e /proc/stb/info/boxtype ]; then
 # Set relevant boxtypes to 1 - missing ones are treated as 0.

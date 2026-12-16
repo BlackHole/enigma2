@@ -7,6 +7,7 @@
 #include <lib/dvb/epgcache.h>
 #include <lib/dvb/metaparser.h>
 #include <lib/base/nconfig.h>
+#include <lib/base/httpsstream.h>
 #include <lib/base/httpstream.h>
 #include <fcntl.h>
 
@@ -188,15 +189,10 @@ RESULT eDVBServiceRecord::stop()
 {
 	if (!m_simulate)
 		eDebug("[eDVBServiceRecord] stop recording!");
-
-	// Stop the recorder thread before closing the target and saving the cutlist.
-	if (m_state == stateRecording && m_record)
-	{
-		m_record->stop();
-	}
-
 	if (m_state == stateRecording)
 	{
+		if (m_record)
+			m_record->stop();
 		if (m_target_fd >= 0)
 		{
 			::close(m_target_fd);
@@ -261,9 +257,23 @@ int eDVBServiceRecord::doPrepare()
 
 				m_record_ecm = false;
 				servicetype = eDVBServicePMTHandler::streamclient;
-				eHttpStream *f = new eHttpStream();
-				f->open(m_ref.path.c_str());
-				source = ePtr<iTsSource>(f);
+				ePtr<eDVBResourceManager> res_mgr;
+					/* no source when the stream is already running, e.g. being watched: tuneExt then shares that connection */
+				if (m_descramble || !eConfigManager::getConfigBoolValue("config.recording.iptv_single_connection", false) || eDVBResourceManager::getInstance(res_mgr) || !res_mgr->findStreamChannel(m_ref.path))
+				{
+					if (m_ref.path.substr(0, 8) == "https://")
+					{
+						eHttpsStream *f = new eHttpsStream();
+						f->open(m_ref.path.c_str());
+						source = ePtr<iTsSource>(f);
+					}
+					else
+					{
+						eHttpStream *f = new eHttpStream();
+						f->open(m_ref.path.c_str());
+						source = ePtr<iTsSource>(f);
+					}
+				}
 			}
 			else
 			{
@@ -329,7 +339,7 @@ int eDVBServiceRecord::doRecord()
 			::close(fd);
 			return errNoDemuxAvailable;
 		}
-		demux->createTSRecorder(m_record, m_packet_size, false);
+		demux->createTSRecorder(m_record, m_packet_size);
 		if (!m_record)
 		{
 			eDebug("[eDVBServiceRecord] no ts recorder available.");

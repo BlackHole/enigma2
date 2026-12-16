@@ -1228,3 +1228,35 @@ std::string formatNumber(size_t size, const std::string& suffix, bool binary)
 	ss << num << " " << unit[k] << suffix;
 	return ss.str();
 }
+
+bool autoLanguageMatch(const std::string &setting, const std::string &language)
+{
+	size_t first = language.find_first_not_of(" \t");
+	if (first == std::string::npos)
+		return false;
+	size_t last = language.find_last_not_of(" \t");
+	std::string lang = language.substr(first, last - first + 1);
+	std::string conf = setting;
+	std::transform(lang.begin(), lang.end(), lang.begin(), [](unsigned char c) { return std::tolower(c); });
+	std::transform(conf.begin(), conf.end(), conf.begin(), [](unsigned char c) { return std::tolower(c); });
+
+	/* The old test, now without case: the tag is part of the setting, so
+	 * "eng", "ENG", "Englisch" and GStreamer's two-letter "en" all match
+	 * "eng Englisch". A single letter is too short to mean anything. */
+	if (lang.size() >= 2 && conf.find(lang) != std::string::npos)
+		return true;
+
+	/* A spelled-out name - "English", "Englisch", "Deutsch", "Italiano" -
+	 * matches the three-letter code it starts with. */
+	if (lang.size() > 3)
+	{
+		std::istringstream codes(conf);
+		std::string code;
+		while (codes >> code)
+		{
+			if (code.size() == 3 && lang.compare(0, 3, code) == 0)
+				return true;
+		}
+	}
+	return false;
+}

@@ -26,14 +26,13 @@ class iDVBDemux;
  * against native demux data instead of a raw ioctl demux fd opened
  * from Python.
  *
- * Acquisition (start()): live DVB, local .ts/.trp playback, and
- * StreamRelay. Reads PES for the audio PID via iDVBDemux::createPESReader(),
- * the same mechanism already used in this codebase for subtitle,
- * teletext, and radiotext PES (lib/dvb/subtitle.cpp,
- * lib/dvb/teletext.cpp, lib/dvb/radiotext.cpp). The reader delivers
- * raw bytes straight off the demux fd (PES headers included,
- * unaligned to packet boundaries) - the byte-level sync scanners
- * below tolerate that exactly as the Python proof of concept did.
+ * Reads PES for the audio PID via iDVBDemux::createPESReader() (live DVB,
+ * local .ts/.trp playback, and StreamRelay), the same mechanism already
+ * used in this codebase for subtitle, teletext, and radiotext PES
+ * (lib/dvb/subtitle.cpp, lib/dvb/teletext.cpp, lib/dvb/radiotext.cpp).
+ * The reader delivers raw bytes straight off the demux fd (PES headers
+ * included, unaligned to packet boundaries) - the byte-level sync
+ * scanners below tolerate that exactly as the Python proof of concept did.
  *
  * Initial detection is bounded (a safety byte-cap, and an inactivity
  * timeout that resets on every batch of real data - so a source that's
@@ -46,7 +45,8 @@ class iDVBDemux;
  * Instead it keeps watching with a small rolling window (see
  * MONITOR_WINDOW_BYTES), so channels()/isAtmos() always reflect the most
  * recently detected value rather than freezing on whatever was seen
- * first. It only actually stops - closing the reader - on sustained inactivity (the source genuinely stopped
+ * first. It only actually stops - closing the reader or detaching the
+ * monitor fd - on sustained inactivity (the source genuinely stopped
  * producing data), a setup failure, or when the caller starts a fresh
  * probe for a different pid/codec/source (see matches()).
  */

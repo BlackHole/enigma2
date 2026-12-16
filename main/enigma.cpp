@@ -268,7 +268,13 @@ int main(int argc, char **argv)
 	gMainDC::getInstance(my_dc);
 	eDebug("[MAIN-trace] gMainDC instance = %p", (void*)(gMainDC*)my_dc);
 	if (!my_dc)
-		eDebug("[MAIN-trace] gMainDC is NULL - no display DC was created (EGL init skipped or failed); the next line will crash");
+	{
+		// No OSD display was created (on Nexus boxes: nxserver not reachable).
+		// Everything below draws on it, so stop here with a clear message
+		// instead of a segfault.
+		eWarning("[Enigma2] no OSD display available (EGL boxes: is nxserver running?), exiting");
+		return 1;
+	}
 
 	//int double_buffer = my_dc->haveDoubleBuffering();
 

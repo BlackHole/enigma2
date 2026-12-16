@@ -8,6 +8,7 @@ dvb_libenigma_dvb_a_SOURCES = \
 	dvb/db.cpp \
 	dvb/decoder.cpp \
 	dvb/demux.cpp \
+	dvb/dmxcsastatus.cpp \
 	dvb/dvb.cpp \
 	dvb/dvbtime.cpp \
 	dvb/eit.cpp \
@@ -38,8 +39,7 @@ dvb_libenigma_dvb_a_SOURCES = \
 	dvb/subtitle.cpp \
 	dvb/teletext.cpp \
 	dvb/tstools.cpp \
-	dvb/volume.cpp \
-	dvb/dmxcsastatus.cpp
+	dvb/volume.cpp
 
 dvbincludedir = $(pkgincludedir)/lib/dvb
 dvbinclude_HEADERS = \
@@ -51,6 +51,7 @@ dvbinclude_HEADERS = \
 	dvb/db.h \
 	dvb/decoder.h \
 	dvb/demux.h \
+	dvb/dmxcsastatus.h \
 	dvb/dvb.h \
 	dvb/dvbtime.h \
 	dvb/eit.h \
@@ -86,5 +87,4 @@ dvbinclude_HEADERS = \
 	dvb/subtitle.h \
 	dvb/teletext.h \
 	dvb/tstools.h \
-	dvb/volume.h \
-	dvb/dmxcsastatus.h
+	dvb/volume.h

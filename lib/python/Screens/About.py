@@ -1,4 +1,4 @@
-from os import listdir, path as ospath, popen
+from os import listdir, path as ospath
 from platform import libc_ver
 from re import search, sub
 from requests import get
@@ -20,7 +20,7 @@ from Screens.GitCommitInfo import CommitInfo
 from Screens.Screen import Screen, ScreenSummary
 from Screens.SoftwareUpdate import UpdatePlugin
 from Screens.TextBox import TextBox
-from Tools.Directories import fileHas, fileReadLine, fileReadLines, isPluginInstalled
+from Tools.Directories import fileHas, fileExists, fileReadLine, fileReadLines, isPluginInstalled
 from Tools.Hex2strColor import ColorizeText
 from Tools.Multiboot import GetCurrentImageMode
 from Tools.StbHardware import getFPVersion
@@ -31,7 +31,7 @@ from twisted.internet import threads
 def getFlashDateString():
 	if ospath.isfile('/etc/install'):
 		with open("/etc/install", "r") as f:
-			return _formatDate(f.read())
+			return _formatDate(f.read().strip())
 	else:
 		return _("unknown")
 
@@ -130,7 +130,7 @@ def getprocessorTemperature():
 
 
 def df_h(find=None, binary=True):
-	# 'binary' remains for compatibility; all filesystem sizes use IEC units.
+	# 'binary' remains for compatibility; sizes follow the storage size units setting (MB or MiB).
 
 	# Format of /proc/mounts
 	# The 1st column specifies the device that is mounted.
@@ -213,6 +213,10 @@ class About(AboutBase):
 			"blue": self.showAboutReleaseNotes,
 			"menu": self.setup,
 		})
+		self["okActions"] = ActionMap(["OkCancelActions"],
+		{
+			"ok": self.showSoftwareVersions,  # TextBox maps OK to close; this map has higher priority
+		}, prio=0)
 
 	def populate(self):
 		Brands = {"bcm": "Broadcom", "hisi": "HiSilicon"}
@@ -260,28 +264,11 @@ class About(AboutBase):
 			bootmode = SystemInfo["canMode12"] and (mode := GetCurrentImageMode()) and _("bootmode = %s") % str(mode) or ""
 			AboutText += (_("Image Slot:\t %s %s") % (part, bootmode)) + "\n"
 
-		skinWidth = getDesktop(0).size().width()
-		skinHeight = getDesktop(0).size().height()
-
 		AboutText += _("Drivers:\t%s\n") % driversDate()
 		AboutText += _("Kernel:\t%s\n") % KERNEL
-		AboutText += _("Samba:\t%s\n") % getVersionFromOpkg("samba")
-		AboutText += _("GStreamer:\t%s\n") % getGStreamerVersionString().replace("GStreamer ", "")
-		AboutText += _("GCC version:\t%s\n") % getGccVersion()
-		AboutText += _("Glibc version:\t%s\n") % getGlibcVersion()
-		AboutText += _("FFmpeg version:\t%s\n") % getVersionFromOpkg("ffmpeg")
-		dmxcsaVersion = fileReadLine("/sys/module/dmxcsa/version") if fileReadLine("/sys/module/dmxcsa/initstate") == "live" else ""
-		AboutText += _("Software descrambling:\t%s\n") % (f"DmxCSA {dmxcsaVersion}" if dmxcsaVersion else _("No -check dmxcsa installation and Oscam status"))
-		AboutText += _("OpenSSL version:\t%s\n") % getVersionFromOpkg("openssl")
-		if BoxInfo.getItem("rust"):
-			AboutText += _("Rust version:\t%s\n") % str(BoxInfo.getItem("rust"))
-		if BoxInfo.getItem("upx"):
-			AboutText += _("UPX version:\t%s\n") % str(BoxInfo.getItem("upx"))
-		if isPluginInstalled("ServiceApp") and config.plugins.serviceapp.servicemp3.replace.value:
-			AboutText += _("4097 Iptv Player:\t%s\n") % config.plugins.serviceapp.servicemp3.player.value
-		else:
-			AboutText += _("4097 Iptv Player:\tDefault Player\n")
-		AboutText += _("Python:\t%s.%s.%s\n") % (version_info.major, version_info.minor, version_info.micro)
+		if fileReadLine("/sys/module/dmxcsa/initstate") == "live":
+			dmxcsaVersion = fileReadLine("/sys/module/dmxcsa/version").title().replace("-", " ")
+			AboutText += _("Software Descrambling:\t%s\n") % (f"DmxCSA {dmxcsaVersion}" if dmxcsaVersion else _("No -check dmxcsa installation and Oscam status"))
 		AboutText += _("Last E2 Update:\t%s (%s)\n") % (getLastCommitHash(), getLastCommitDate())
 		AboutText += _("E2 (Re)starts:\t%s\n") % config.misc.startCounter.value
 		uptime = getBoxUptime()
@@ -290,14 +277,6 @@ class About(AboutBase):
 		e2uptime = getEnigmaUptime()
 		if e2uptime:
 			AboutText += _("Enigma2 Uptime:\t%s\n") % e2uptime
-		AboutText += _("Skin:\t%s") % config.skin.primary_skin.value[0:-9] + _("  (%s x %s)") % (skinWidth, skinHeight) + "\n"
-
-		fp_version = getFPVersion()
-		if fp_version is None:
-			fp_version = ""
-		elif fp_version != 0:
-			fp_version = _("FP Version:\t%s") % fp_version
-			AboutText += fp_version + "\n"
 
 		if ospath.exists('/sys/firmware/devicetree/base/bolt/tag'):
 			with open("/sys/firmware/devicetree/base/bolt/tag") as f:
@@ -315,7 +294,39 @@ class About(AboutBase):
 					hwVersion = match.group(0)
 				AboutText += _("Hardware Version:\t%s\n") % hwVersion.capitalize()
 
+		AboutText += "\n" + self.addColor(_("Software Versions")) + "     " + _("Press OK") + "\n"
 		self["AboutScrollLabel"].setText(AboutText)
+
+	def getSoftwareVersionsText(self):
+		AboutText = ""
+		AboutText += _("Python:\t%s.%s.%s\n") % (version_info.major, version_info.minor, version_info.micro)
+		AboutText += _("GStreamer:\t%s\n") % getGStreamerVersionString().replace("GStreamer ", "")
+		AboutText += _("FFmpeg version:\t%s\n") % getVersionFromOpkg("ffmpeg")
+		AboutText += _("OpenSSL version:\t%s\n") % getVersionFromOpkg("openssl")
+		AboutText += _("Samba:\t%s\n") % getVersionFromOpkg("samba")
+		if isPluginInstalled("ServiceApp") and config.plugins.serviceapp.servicemp3.replace.value:
+			AboutText += _("4097 Iptv Player:\t%s\n") % config.plugins.serviceapp.servicemp3.player.value
+		else:
+			AboutText += _("4097 Iptv Player:\tDefault Player\n")
+		AboutText += _("GCC version:\t%s\n") % getGccVersion()
+		AboutText += _("Glibc version:\t%s\n") % getGlibcVersion()
+		if BoxInfo.getItem("rust"):
+			AboutText += _("Rust version:\t%s\n") % str(BoxInfo.getItem("rust"))
+		if BoxInfo.getItem("upx"):
+			AboutText += _("UPX version:\t%s\n") % str(BoxInfo.getItem("upx"))
+		skinWidth = getDesktop(0).size().width()
+		skinHeight = getDesktop(0).size().height()
+		AboutText += _("Skin:\t%s") % config.skin.primary_skin.value[0:-9] + _("  (%s x %s)") % (skinWidth, skinHeight) + "\n"
+		fp_version = getFPVersion()
+		if fp_version is None:
+			fp_version = ""
+		elif fp_version != 0:
+			fp_version = _("FP Version:\t%s") % fp_version
+			AboutText += fp_version + "\n"
+		return AboutText
+
+	def showSoftwareVersions(self):
+		self.session.open(AboutSoftwareVersions, self.getSoftwareVersionsText())
 
 	def dualBoot(self):
 		rootfs2 = False
@@ -346,6 +357,13 @@ class About(AboutBase):
 		self.session.openWithCallback(self.populate, Setup, "about")
 
 
+class AboutSoftwareVersions(AboutBase):
+	def __init__(self, session, text):
+		AboutBase.__init__(self, session, labels=True)
+		self.setTitle(_("Software Versions"))
+		self["AboutScrollLabel"].setText(text + "\n" + self.addColor(_("Press OK to Return")) + "\n")  # TextBox maps OK to close
+
+
 class AboutBoxInfo(AboutBase):
 	def __init__(self, session):
 		AboutBase.__init__(self, session, labels=True)
@@ -370,7 +388,12 @@ class AboutUserInstalledPlugins(AboutBase):
 		self.onLayoutFinish.append(self.startfetch)
 
 	def startfetch(self):
-		threads.deferToThread(self.reader.run, self.callback)
+		threads.deferToThread(self.fetch).addCallback(self.callback)  # callback runs in the main thread
+
+	def fetch(self):
+		plugins = []
+		self.reader.run(plugins.extend)
+		return plugins
 
 	def callback(self, plugins):
 		if plugins:
@@ -446,7 +469,7 @@ class Devices(AboutBase):
 
 		networkmountinfo = []
 		for device in mountdict:
-			if device.startswith(("192", "//192")):  # LAN IP starting 192.xxx.xxx.xxx (Is this a good check? Will all LAN IPs start 192? No!)
+			if device.startswith("//") or ":/" in device:  # cifs "//host/share" or nfs "host:/path"
 				ipaddress = mountdict[device][0]
 				mounttotal = mountdict[device][1]
 				mountfree = mountdict[device][3]
@@ -490,11 +513,11 @@ class SystemMemoryInfo(AboutBase):
 				SwapFree = out_lines[lidx].split()
 				self.AboutText += _("Free swap:") + "\t" + bytesToHumanReadable(int(SwapFree[1]) * 1024) + "\n\n"
 
-		flash = df_h(find="/")[0]
-
-		self.AboutText += self.addColor(_("FLASH")) + "\n"
-		self.AboutText += _("Total:") + "\t" + flash[1] + "\n"
-		self.AboutText += _("Free:") + "\t" + flash[3] + "\n\n"
+		flash = df_h(find="/")
+		if flash:
+			self.AboutText += self.addColor(_("FLASH")) + "\n"
+			self.AboutText += _("Total:") + "\t" + flash[0][1] + "\n"
+			self.AboutText += _("Free:") + "\t" + flash[0][3] + "\n\n"
 
 		self["AboutScrollLabel"].setText(self.AboutText)
 
@@ -569,79 +592,37 @@ class SystemNetworkInfo(AboutBase):
 				from Plugins.SystemPlugins.WirelessLan.Wlan import iStatus
 
 				self.iStatus = iStatus
-			except:
+			except ImportError:
 				pass
-			self.resetList()
 			self.onClose.append(self.cleanup)
 		self.onLayoutFinish.append(self.updateStatusbar)
 
 	def createscreen(self):
 		self.AboutText = ""
 		self.iface = "eth0"
-		eth0 = getIfConfig("eth0")
-		if "addr" in eth0:
-			self.AboutText += _("IP:") + "\t" + eth0["addr"] + "\n"
-			if "netmask" in eth0:
-				self.AboutText += _("Netmask:") + "\t" + eth0["netmask"] + "\n"
-			if "hwaddr" in eth0:
-				self.AboutText += _("MAC:") + "\t" + eth0["hwaddr"] + "\n"
-			self.iface = "eth0"
-
-		eth1 = getIfConfig("eth1")
-		if "addr" in eth1:
-			self.AboutText += _("IP:") + "\t" + eth1["addr"] + "\n"
-			if "netmask" in eth1:
-				self.AboutText += _("Netmask:") + "\t" + eth1["netmask"] + "\n"
-			if "hwaddr" in eth1:
-				self.AboutText += _("MAC:") + "\t" + eth1["hwaddr"] + "\n"
-			self.iface = "eth1"
-
-		ra0 = getIfConfig("ra0")
-		if "addr" in ra0:
-			self.AboutText += _("IP:") + "\t" + ra0["addr"] + "\n"
-			if "netmask" in ra0:
-				self.AboutText += _("Netmask:") + "\t" + ra0["netmask"] + "\n"
-			if "hwaddr" in ra0:
-				self.AboutText += _("MAC:") + "\t" + ra0["hwaddr"] + "\n"
-			self.iface = "ra0"
-
-		wlan0 = getIfConfig("wlan0")
-		if "addr" in wlan0:
-			self.AboutText += _("IP:") + "\t" + wlan0["addr"] + "\n"
-			if "netmask" in wlan0:
-				self.AboutText += _("Netmask:") + "\t" + wlan0["netmask"] + "\n"
-			if "hwaddr" in wlan0:
-				self.AboutText += _("MAC:") + "\t" + wlan0["hwaddr"] + "\n"
-			self.iface = "wlan0"
-
-		wlan3 = getIfConfig("wlan3")
-		if "addr" in wlan3:
-			self.AboutText += _("IP:") + "\t" + wlan3["addr"] + "\n"
-			if "netmask" in wlan3:
-				self.AboutText += _("Netmask:") + "\t" + wlan3["netmask"] + "\n"
-			if "hwaddr" in wlan3:
-				self.AboutText += _("MAC:") + "\t" + wlan3["hwaddr"] + "\n"
-			self.iface = "wlan3"
+		for iface in ("eth0", "eth1", "ra0", "wlan0", "wlan3"):
+			ifconfig = getIfConfig(iface)
+			if "addr" in ifconfig:
+				self.AboutText += _("IP:") + "\t" + ifconfig["addr"] + "\n"
+				if "netmask" in ifconfig:
+					self.AboutText += _("Netmask:") + "\t" + ifconfig["netmask"] + "\n"
+				if "hwaddr" in ifconfig:
+					self.AboutText += _("MAC:") + "\t" + ifconfig["hwaddr"] + "\n"
+				self.iface = iface
 
 		rx_bytes, tx_bytes = getIfTransferredData(self.iface)
 		self.AboutText += "\n" + _("Data received:") + "\t" + networkBytesToDecimalBits(int(rx_bytes)) + "\n"
 		self.AboutText += _("Data sent:") + "\t" + networkBytesToDecimalBits(int(tx_bytes)) + "\n"
-		for line in popen("ethtool %s |grep Speed" % self.iface, "r"):
-			line = line.strip().split(":")
-			line = line[1].replace(" ", "")
-			if "Speed:" in line:
-				self.AboutText += _("Speed:") + "\t" + line + _("Mb/s")
-		hostname = open("/proc/sys/kernel/hostname").read()
+		speed = fileReadLine(f"/sys/class/net/{self.iface}/speed", default="")  # -1 or unreadable when there is no link
+		if speed.isdigit() and int(speed) > 0:
+			self.AboutText += _("Speed:") + "\t" + speed + " " + _("Mb/s") + "\n"
+		hostname = fileReadLine("/proc/sys/kernel/hostname", default="")
 		self.AboutText += "\n" + _("Hostname:") + "\t" + hostname + "\n"
 		self["AboutScrollLabel"].setText(self.AboutText)
 
 	def cleanup(self):
 		if self.iStatus:
 			self.iStatus.stopWlanConsole()
-
-	def resetList(self):
-		if self.iStatus:
-			self.iStatus.getDataForInterface(self.iface, self.getInfoCB)
 
 	def getInfoCB(self, data, status):
 		self.LinkState = None
@@ -737,16 +718,21 @@ class SystemNetworkInfo(AboutBase):
 			iNetwork.getLinkState(self.iface, self.dataAvail)
 			self["devicepic"].setPixmapNum(0)
 		self["devicepic"].show()
-		threads.deferToThread(self.getWanIP)
+		threads.deferToThread(self.getWanIP).addCallback(self.showWanIP)  # showWanIP runs in the main thread
 
 	def getWanIP(self):
 		try:
 			r = get("http://ipecho.net/plain", timeout=1)
 			r.raise_for_status()
-			self.AboutText += _("Wan IP:") + "\t" + r.content.decode() + "\n"
-			self["AboutScrollLabel"].setText(self.AboutText)
+			return r.content.decode().strip()
 		except Exception as err:
 			print("[SystemNetworkInfo][getWanIP] error fetching Wan IP:\n", err, "\n")
+		return ""
+
+	def showWanIP(self, wanIP):
+		if wanIP:
+			self.AboutText += _("Wan IP:") + "\t" + wanIP + "\n"
+			self["AboutScrollLabel"].setText(self.AboutText)
 
 	def dataAvail(self, data):
 		self.LinkState = None

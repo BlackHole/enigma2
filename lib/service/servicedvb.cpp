@@ -7,11 +7,11 @@
 #include <lib/base/estring.h>
 #include <lib/base/init_num.h>
 #include <lib/base/init.h>
+#include <lib/dvb/dmxcsastatus.h>
 #include <lib/dvb/dvb.h>
 #include <lib/dvb/db.h>
 #include <lib/dvb/decoder.h>
 #include <lib/driver/avswitch.h>
-#include <lib/dvb/dmxcsastatus.h>
 
 #include <lib/base/cfile.h>
 #include <lib/dvb/pmtparse.h>
@@ -41,10 +41,7 @@
 #include <sys/stat.h>
 #include <sys/ioctl.h>
 #include <fcntl.h>
-#include <chrono>
 #include <time.h>
-#include <thread>
-#include <lib/dvb_ci/descrambler.h>
 
 #include <byteswap.h>
 #include <netinet/in.h>
@@ -1105,7 +1102,6 @@ eDVBServicePlay::eDVBServicePlay(const eServiceReference &ref, eDVBService *serv
 	m_cutlist_enabled(1),
 	m_subtitle_widget(0),
 	m_subtitle_sync_timer(eTimer::create(eApp)),
-	m_stream_corruption_detected(false),
 	m_nownext_timer(eTimer::create(eApp))
 {
 //	m_is_streamx = m_is_stream;	// sets to false if looking at fallback url at this point as m_is_stream(ref.path.find("://") is false.
@@ -1116,10 +1112,16 @@ eDVBServicePlay::eDVBServicePlay(const eServiceReference &ref, eDVBService *serv
 	if (eDMXCSAStatus *status = eDMXCSAStatus::getInstance())
 	{
 		status->activeChanged.connect(sigc::mem_fun(*this, &eDVBServicePlay::softDescramblingChanged));
+		/* the module started, ended or moved a path: follow it right away */
+		status->shadowsChanged.connect(sigc::mem_fun(*this, &eDVBServicePlay::softDescramblingChanged));
 		status->event.connect(sigc::mem_fun(*this, &eDVBServicePlay::softDescramblingEvent));
 	}
 	m_reader_hold_timer = eTimer::create(eApp);
 	CONNECT(m_reader_hold_timer->timeout, eDVBServicePlay::readerHoldTimeout);
+	m_dmxcsa_drop_timer = eTimer::create(eApp);
+	CONNECT(m_dmxcsa_drop_timer->timeout, eDVBServicePlay::dmxcsaDropTimeout);
+	m_timeshift_start_timer = eTimer::create(eApp);
+	CONNECT(m_timeshift_start_timer->timeout, eDVBServicePlay::timeshiftStartTimeout);
 	CONNECT(m_service_handler_timeshift.serviceEvent, eDVBServicePlay::serviceEventTimeshift);
 	CONNECT(m_event_handler.m_eit_changed, eDVBServicePlay::gotNewEvent);
 	CONNECT(m_subtitle_sync_timer->timeout, eDVBServicePlay::checkSubtitleTiming);
@@ -1477,7 +1479,11 @@ RESULT eDVBServicePlay::start()
 	}
 
 	m_first_program_info = 1;
-	ePtr<iTsSource> source = createTsSource(service, packetsize);
+	ePtr<iTsSource> source;
+	ePtr<eDVBResourceManager> res_mgr;
+		/* no source when the stream is already running, e.g. being recorded: tuneExt then shares that connection */
+	if (type != eDVBServicePMTHandler::streamclient || scrambled || !eConfigManager::getConfigBoolValue("config.recording.iptv_single_connection", false) || eDVBResourceManager::getInstance(res_mgr) || !res_mgr->findStreamChannel(service.path))
+		source = createTsSource(service, packetsize);
 	ret = m_service_handler.tuneExt(service, source, service.path.c_str(), m_cue, false, m_dvb_service, type, scrambled);
 
 	if (m_is_pvr)
@@ -1500,8 +1506,22 @@ RESULT eDVBServicePlay::start()
 
 RESULT eDVBServicePlay::stop()
 {
+	/* Release our own readers of the live stream first. While dmxcsa descrambles the
+	 * service they hold filters on its shadow demux, and when the decoder is taken
+	 * back from the module below, those must be gone, or the stop blocks (vuultimo4k). */
 	if (m_audio_channel_detector)
 		m_audio_channel_detector->stop();
+	m_audio_channel_detector = nullptr;
+	m_reader_hold_timer->stop();
+	m_dmxcsa_drop_timer->stop();
+	m_scramble_monitor = 0;
+	m_scramble_pid = -1;
+	m_scramble_demux = nullptr;
+	releaseLiveBitrate();
+#ifdef HAS_SOFTWARE_HDR_DETECTION
+	if (m_hdr_detector) { m_hdr_detector->stop(); m_hdr_detector = 0; }
+#endif
+	m_shadow_demux = nullptr;
 
 		/* add bookmark for last play position */
 		/* m_cutlist_enabled bit 2 is the "don't remember bit" */
@@ -1539,18 +1559,6 @@ RESULT eDVBServicePlay::stop()
 	}
 
 	stopTimeshift(); /* in case time shift was enabled, remove buffer etc. */
-
-	if (m_audio_channel_detector)
-		m_audio_channel_detector->stop();
-
-	m_scramble_monitor = 0;
-	m_scramble_pid = -1;
-
-	releaseLiveBitrate();
-
-#ifdef HAS_SOFTWARE_HDR_DETECTION
-	if (m_hdr_detector) { m_hdr_detector->stop(); m_hdr_detector = 0; }
-#endif
 
 	m_service_handler_timeshift.free();
 	m_service_handler.free();
@@ -2793,7 +2801,7 @@ RESULT eDVBServicePlay::startTimeshift()
 	if (m_service_handler.getDataDemux(demux))
 		return -2;
 
-	demux->createTSRecorder(m_record, 188, false);  // false = recording (not streaming)
+	demux->createTSRecorder(m_record);
 	if (!m_record)
 		return -3;
 
@@ -2830,43 +2838,76 @@ RESULT eDVBServicePlay::startTimeshift()
 	m_record->setTargetFD(m_timeshift_fd);
 	m_record->setTargetFilename(m_timeshift_file);
 	m_record->enableAccessPoints(false); // no need for AP information during shift
-	m_record->connectEvent(sigc::mem_fun(*this, &eDVBServicePlay::recordEvent), m_con_record_event);
-
 	m_timeshift_enabled = 1;
 
 	updateTimeshiftPids();
-	m_record->start();
+	{
+		struct timespec ts;
+		clock_gettime(CLOCK_MONOTONIC, &ts);
+		m_timeshift_defer_until_us = (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000 + 10000000;	/* 10 s at most */
+	}
+	if (!deferTimeshiftRecorder())
+		m_record->start();
+	else
+	{
+		/* Permanent timeshift hardlinks the file and its .sc right after this (ptsCreateHardlink):
+		 * create the .sc now. The recorder opens it with O_CREAT | O_TRUNC later, the same inode. */
+		int fd = ::open((m_timeshift_file + ".sc").c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+		if (fd >= 0)
+			::close(fd);
+	}
 
 	return 0;
 }
 
-void eDVBServicePlay::recordEvent(int event) {
-	switch (event) {
-		case iDVBTSRecorder::eventWriteError:
-			eWarning("[eDVBServicePlay] recordEvent write error");
-			return;
-		case iDVBTSRecorder::eventStreamCorrupt: {
-			return; // Disabled for now.
-			// Do not re-trigger if a recovery is already in progress.
-			if (m_stream_corruption_detected)
-				return;
+/* dmxcsa: true when the timeshift recorder has to wait, the timer then tries again.
+ * The module holds the decoder start for ~3 s after it took a service, and a recorder on
+ * the live demux started in that time starves it (vuultimo4k, black picture). The recorder
+ * still records the live demux, only later: the shadow demux carries just the decoded PIDs,
+ * on its PES tap, which is no timeshift file. */
+bool eDVBServicePlay::deferTimeshiftRecorder()
+{
+	static const int64_t HOLD_US = 4000000;	/* the module's ~3 s and some */
+	m_timeshift_start_timer->stop();
+	if (!mayBeSoftDescrambled())
+		return false;
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	const int64_t now_us = (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+	if (now_us >= m_timeshift_defer_until_us)
+		return false;
+	int64_t wait_us;
+	if (m_soft_descrambled && m_dmxcsa_taken_us)
+		wait_us = m_dmxcsa_taken_us + HOLD_US - now_us;	/* taken: until its hold is over */
+	else if (!m_readers_ready)
+		wait_us = 500000;	/* not decided yet: look again */
+	else
+		return false;	/* not taken by dmxcsa */
+	if (wait_us <= 0)
+		return false;
+	if (now_us + wait_us > m_timeshift_defer_until_us)
+		wait_us = m_timeshift_defer_until_us - now_us;
+	eDebug("[eDVBServicePlay] dmxcsa takes the service: timeshift recorder starts in %d ms", (int)(wait_us / 1000));
+	m_timeshift_start_timer->start((int)(wait_us / 1000) + 1, true);
+	return true;
+}
 
-			eWarning("[eDVBServicePlay] recordEvent eventStreamCorrupt, initiating recovery.");
-			m_stream_corruption_detected = true;
-			return;
-		}
-		default:
-			eDebug("[eDVBServicePlay] recordEvent unhandled record event %d", event);
-	}
+void eDVBServicePlay::timeshiftStartTimeout()
+{
+	if (!m_timeshift_enabled || !m_record || deferTimeshiftRecorder())
+		return;
+	eDebug("[eDVBServicePlay] timeshift recorder starts");
+	m_record->start();
 }
 
 RESULT eDVBServicePlay::stopTimeshift(bool swToLive)
 {
 	if (!m_timeshift_enabled)
 		return -1;
+	m_timeshift_start_timer->stop();
 
-	// Stop the timeshift recorder before switching to live, so its stop()
-	// cannot remove PID filters the live decoder has just set up.
+	// Stop the timeshift recorder before switching to live: its stop()
+	// removes PID filters from the same demux the live service uses.
 	if (m_record)
 	{
 		m_record->stop();
@@ -2963,7 +3004,7 @@ bool eDVBServicePlay::startTapToFD(int fd, const std::vector<int> &pids, int pac
 	if (m_service_handler.getDataDemux(demux))
 		return(false);
 
-	demux->createTSRecorder(m_tap_recorder, packetsize, true);
+	demux->createTSRecorder(m_tap_recorder, packetsize, false);
 
 	if(m_tap_recorder == nullptr)
 	{
@@ -4121,7 +4162,20 @@ bool eDVBServicePlay::isSoftDescrambled()
 	if (!status || m_is_pvr || m_is_stream || m_service_handler.getDataDemux(demux) || !demux)
 		return false;
 	demux->getCADemuxID(id);
-	return status->isActive(id);
+	/* a module with the shadows file: a decoder running through a shadow counts too */
+	return status->isActive(id) || (status->hasShadows() && status->shadowDemux(id) >= 0);
+}
+
+int eDVBServicePlay::serviceShadow()
+{
+	const eDMXCSAStatus *status = eDMXCSAStatus::getInstance();
+	ePtr<iDVBDemux> demux;
+	uint8_t id = 0;
+
+	if (!status || m_service_handler.getDataDemux(demux) || !demux)
+		return -1;
+	demux->getCADemuxID(id);
+	return status->shadowDemux(id);
 }
 
 void eDVBServicePlay::softDescramblingEvent(int demux, int what)
@@ -4154,14 +4208,66 @@ void eDVBServicePlay::softDescramblingChanged()
 {
 	bool now = isSoftDescrambled();
 
+	if (!now && m_soft_descrambled)
+	{
+		/* On a zap from one dmxcsa service to the next the module lets go of the old one
+		 * and takes the new one 0.1 - 0.4 s later ("active" 0x1 -> 0 -> 0x1). Moving our
+		 * readers to the live demux for that moment starves the module (vuultimo4k) and
+		 * makes the audio channels flicker: follow a drop only when it lasts. */
+		if (!m_dmxcsa_drop_timer->isActive())
+			m_dmxcsa_drop_timer->start(1500, true);
+		return;
+	}
+	m_dmxcsa_drop_timer->stop();
+	const eDMXCSAStatus *status = eDMXCSAStatus::getInstance();
+	const int shadow = (now && status) ? serviceShadow() : -1;
+	/* our readers are on the shadow demux the module uses now: leave them running */
+	const bool in_place = now && shadow >= 0 && m_readers_shadow == shadow;
+
+	if (now && now == m_soft_descrambled)
+	{
+		if (!in_place && m_readers_shadow >= 0)
+		{
+			eDebug("[eDVBServicePlay] dmxcsa moved to shadow demux %d", shadow);
+			restartLiveReaders();
+		}
+		return;
+	}
+
 	if (now != m_soft_descrambled)
 	{
 		m_soft_descrambled = now;
+		if (now)
+		{
+			struct timespec ts;
+			clock_gettime(CLOCK_MONOTONIC, &ts);
+			m_dmxcsa_taken_us = (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+		}
 		/* dmxcsa has taken the service or let it go: read where the stream now is */
 		m_readers_ready = true;
-		restartLiveReaders();
+		m_reader_hold_timer->stop();
+		if (!in_place)
+			restartLiveReaders();
 		m_event((iPlayableService*)this, evUpdatedInfo);
 	}
+}
+
+void eDVBServicePlay::dmxcsaDropTimeout()
+{
+	if (!m_soft_descrambled || isSoftDescrambled())
+		return;
+	eDebug("[eDVBServicePlay] dmxcsa let go of the service, reading the live demux");
+	m_soft_descrambled = false;
+	m_readers_ready = true;
+	m_reader_hold_timer->stop();
+	restartLiveReaders();
+	m_event((iPlayableService*)this, evUpdatedInfo);
+}
+
+/* the readers belong on the shadow demux, also during a short drop of "active" */
+bool eDVBServicePlay::readsShadow()
+{
+	return isSoftDescrambled() || (m_soft_descrambled && m_dmxcsa_drop_timer->isActive());
 }
 
 /* see servicedvb.h */
@@ -4183,14 +4289,20 @@ int eDVBServicePlay::getReaderDemux(ePtr<iDVBDemux> &demux, bool decode)
 	demux = nullptr;
 	if (mayBeSoftDescrambled())
 	{
-		if (isSoftDescrambled())
+		if (readsShadow())
 		{
 			const eDMXCSAStatus *status = eDMXCSAStatus::getInstance();
-			if (status->shadowDemux() < 0)
+			const int shadow = serviceShadow();
+			if (shadow < 0)
 				return -1;
-			if (!m_shadow_demux)
-				m_shadow_demux = new eDVBDemux(status->adapter(), status->shadowDemux());
+			/* the module picks the shadow demux per service */
+			if (!m_shadow_demux || m_shadow_demux_id != shadow)
+			{
+				m_shadow_demux = new eDVBDemux(status->adapter(), shadow);
+				m_shadow_demux_id = shadow;
+			}
 			demux = m_shadow_demux;
+			m_readers_shadow = shadow;
 			return 0;
 		}
 		if (!m_readers_ready)
@@ -4206,6 +4318,7 @@ int eDVBServicePlay::getReaderDemux(ePtr<iDVBDemux> &demux, bool decode)
 
 void eDVBServicePlay::restartLiveReaders()
 {
+	m_readers_shadow = -1;
 	m_scramble_monitor = 0;
 	m_scramble_pid = -1;
 	m_scramble_demux = nullptr;
@@ -4223,6 +4336,11 @@ void eDVBServicePlay::readerHoldTimeout()
 {
 	if (m_readers_ready)
 		return;
+	if (isSoftDescrambled() != m_soft_descrambled)
+	{
+		softDescramblingChanged();	/* readers to the shadow demux */
+		return;
+	}
 	eDebug("[eDVBServicePlay] dmxcsa did not take the service, reading the live demux");
 	m_readers_ready = true;
 	restartLiveReaders();
@@ -4245,6 +4363,20 @@ void eDVBServicePlay::video_event(struct iTSMPEGDecoder::videoEvent event)
 			}
 			m_event((iPlayableService*)this, evVideoSizeChanged);
 			// The picture is there: dmxcsa has decided by now.
+			if (isSoftDescrambled() != m_soft_descrambled)
+				softDescramblingChanged();	/* readers to the shadow demux, icon */
+			else if (m_readers_shadow >= 0)
+			{
+				/* Between two dmxcsa services "active" may not change at all, while the module
+				 * moves to its other shadow demux: the readers started on the old one. */
+				const eDMXCSAStatus *status = eDMXCSAStatus::getInstance();
+				const int shadow = status ? serviceShadow() : -1;
+				if (shadow >= 0 && shadow != m_readers_shadow)
+				{
+					eDebug("[eDVBServicePlay] dmxcsa moved to shadow demux %d", shadow);
+					restartLiveReaders();
+				}
+			}
 			if (!m_readers_ready)
 			{
 				m_readers_ready = true;
@@ -4254,6 +4386,12 @@ void eDVBServicePlay::video_event(struct iTSMPEGDecoder::videoEvent event)
 			// The picture is there: say once more who descrambles it.
 			if (isSoftDescrambled())
 			{
+				if (!m_dmxcsa_taken_us)
+				{
+					struct timespec ts;
+					clock_gettime(CLOCK_MONOTONIC, &ts);
+					m_dmxcsa_taken_us = (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+				}
 				m_soft_descrambled = true;
 				m_event((iPlayableService*)this, evUpdatedInfo);
 			}
