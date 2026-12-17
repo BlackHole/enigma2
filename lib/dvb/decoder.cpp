@@ -937,7 +937,7 @@ int eTSMPEGDecoder::setState()
 			if (m_demux && m_decoder == 0 && m_is_streamx == 0)	// Tuxtxt caching actions only on primary decoder and not stream
 			{
 				eDebug("[decoder][eDVBText] stopCaching");
-				eTuxtxtApp::getInstance()->stopCaching();
+				eTuxtxtApp::getInstance()->stopCaching(this);
 			}
 		}
 		m_text = 0;
@@ -989,7 +989,8 @@ int eTSMPEGDecoder::setState()
 				eDebug("[decoder][eDVBText] startCaching  M_is_stream %d", m_is_streamx);
 				uint8_t demux = 0;
 				m_demux->getCADemuxID(demux);
-				eTuxtxtApp::getInstance()->startCaching(m_textpid, demux);
+				eTuxtxtApp::getInstance()->initCache();
+				eTuxtxtApp::getInstance()->startCaching(m_textpid, demux, this);
 			}
 		}
 		else if (m_demux && m_decoder == 0)	// Tuxtxt caching actions only on primary decoder
@@ -1094,12 +1095,6 @@ eTSMPEGDecoder::eTSMPEGDecoder(eDVBDemux *demux, int decoder)
 	char filename[128] = {};
 	sprintf(filename, "/dev/dvb/adapter%d/audio%d", m_demux ? m_demux->adapter : 0, m_decoder);
 	m_has_audio = !access(filename, W_OK);
-
-	if (m_demux && m_decoder == 0)	// Tuxtxt caching actions only on primary decoder
-	{
-		eDebug("[decoder][eDVBText] initCache");
-		eTuxtxtApp::getInstance()->initCache();
-	}
 }
 
 eTSMPEGDecoder::~eTSMPEGDecoder()
@@ -1115,7 +1110,7 @@ eTSMPEGDecoder::~eTSMPEGDecoder()
 	if (m_demux && m_decoder == 0)	// Tuxtxt caching actions only on primary decoder
 	{
 		eDebug("[decoder][eDVBText] freeCache");
-		eTuxtxtApp::getInstance()->freeCache();
+		eTuxtxtApp::getInstance()->freeCache(this);
 	}
 }
 
