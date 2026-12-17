@@ -47,9 +47,9 @@ RENAME_SETTLE_TIME = 120  # Seconds a file has to be unchanged before it is rena
 
 RECORDING_NAME_PREFIX_PATTERN = reCompile(r"^\d{8}\s+\d{4}\s+-\s+[^-]+-\s+")  # "20261114 2057 - BBC One HD - "
 
-# Cleaning of the show name before it is searched on TVMaze. The collection name
-# keeps these (recordings have the same prefixes), only the search drops them.
-SEARCH_PREFIX_PATTERN = reCompile(r"^(?:all\s+new|brand\s+new|new|premiere|live|repeat)\s*:\s*", IGNORECASE)
+# "New:" style prefixes broadcasters put in front of titles. They are removed from
+# the collection name, so "New: Show" is grouped with "Show", and from the search.
+TITLE_PREFIX_PATTERN = reCompile(r"^(?:all\s+new|brand\s+new|new|premiere|live|repeat)\s*:\s*", IGNORECASE)
 SEARCH_LANGUAGE_PATTERN = reCompile(r"^(?:%s)\s+" % "|".join(LANGUAGE_CODES), IGNORECASE)
 SEARCH_BRACKETS_PATTERN = reCompile(r"\[[^\]]*\]|\([^\)]*\)")
 SEARCH_RELEASE_TAGS_PATTERN = reCompile(
@@ -69,9 +69,14 @@ USER_AGENT = "enigma2-movielist"
 EIT_READ_LIMIT = 4096  # eServiceEvent::parseFrom() reads at most this many bytes.
 
 
+def stripTitlePrefixes(title):
+	"""Title without "New:" style prefixes, unchanged if nothing would be left."""
+	return TITLE_PREFIX_PATTERN.sub("", title).strip() or title
+
+
 def getSearchTitle(show):
 	"""Show name as searched on TVMaze, without prefixes, language codes, release tags and years."""
-	title = SEARCH_PREFIX_PATTERN.sub("", show)
+	title = TITLE_PREFIX_PATTERN.sub("", show)
 	title = SEARCH_LANGUAGE_PATTERN.sub("", title)
 	title = SEARCH_BRACKETS_PATTERN.sub(" ", title)
 	title = SEARCH_RELEASE_TAGS_PATTERN.sub("", title)

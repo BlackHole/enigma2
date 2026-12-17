@@ -13,7 +13,7 @@ from Components.MultiContent import MultiContentEntryText, MultiContentEntryPixm
 from Components.Renderer.Picon import getPiconName
 from Screens.LocationBox import defaultInhibitDirs
 from Tools.Directories import SCOPE_CURRENT_SKIN, resolveFilename
-from Tools.DownloadedSeries import episodeInfoFetcher, getDownloadedSeriesTitle, storeDuration, stripLanguagePrefixes
+from Tools.DownloadedSeries import episodeInfoFetcher, getDownloadedSeriesTitle, storeDuration, stripLanguagePrefixes, stripTitlePrefixes
 from Tools.FuzzyDate import FuzzyTime
 from Tools.LoadPixmap import LoadPixmap
 from Tools.Trashcan import getTrashFolder, isTrashFolder
@@ -48,12 +48,13 @@ def getItemDisplayName(itemRef, info, removeExtension=None):
 def getCollectionName(itemRef, info):
 	# The name used to group items into collections. Downloaded episodes
 	# ("Show.Name.S01E02.mkv") are grouped by their series title so they
-	# end up in the same collection as recordings of that show.
+	# end up in the same collection as recordings of that show. "New:" style
+	# prefixes are ignored, so "New: Show" is grouped with "Show".
 	if config.movielist.group_downloaded_series.value:
 		seriesTitle = getDownloadedSeriesTitle(itemRef.getPath())
 		if seriesTitle:
-			return seriesTitle
-	return info.getName(itemRef).strip()
+			return stripTitlePrefixes(seriesTitle)
+	return stripTitlePrefixes(info.getName(itemRef).strip())
 
 
 def getItemDisplayNameText(itemRef, info, removeExtension=None):
