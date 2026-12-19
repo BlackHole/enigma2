@@ -3,14 +3,84 @@ msgstr ""
 "Project-Id-Version: OBH 6.2 it-IT\n"
 "Report-Msgid-Bugs-To: \n"
 "PO-Revision-Date: 2026-09-16 11:13+0200\n"
+msgid ""
+msgstr ""
+"Project-Id-Version: OBH 6.06 it-IT\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: \n"
+"PO-Revision-Date: 2026-12-19 14:44+0100\n"
 "Last-Translator: blu8\n"
-"Language-Team: @blu8-@AlexWilMac\n"
+"Language-Team: @blu8-@insanity-@AlexWilMac\n"
 "Language: it\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
-"X-Generator: Poedit 1.7.3\n"
+"X-Generator: Poedit 3.0.1\n"
+
+msgid "Long press delay threshold"
+msgstr "Soglia ritardo pressione prolungata"
+
+msgid "This setting allows you to increase or decrease the number of key repeats required to trigger a long press on the remote control or keyboard."
+msgstr "Permette di aumentare o ridurre il numero di ripetizioni tasto necessarie per attivare una pressione prolungata su telecomando o tastiera."
+
+msgid "Storage & Memory size units"
+msgstr "Unità archiviazione e memoria"
+
+msgid "Choose decimal KB/MB/GB (1000 bytes based) or binary KiB/MiB/GiB (1024 bytes based) for displayed storage, file and memory sizes. Partition-size inputs and fixed-size limits retain their explicit operational units."
+msgstr "Usa unità decimali KB/MB/GB (base 1000) o binarie KiB/MiB/GiB (base 1024) per archiviazione, file e memoria. Partizioni e limiti fissi mantengono le proprie unità."
+
+msgid "Decimal (KB/MB/GB, base 1000)"
+msgstr "Decimale (KB/MB/GB, base 1000)"
+
+msgid "Binary (KiB/MiB/GiB, base 1024)"
+msgstr "Binario (KiB/MiB/GiB, base 1024)"
+
+msgid "Use one connection for IPTV playback and recording"
+msgstr "Usa connessione unica per riproduzione e registrazione IPTV"
+
+msgid "When enabled, playback and recording of the same IPTV stream share one connection to the provider. Use this when your provider allows only one connection at a time. On 4097 channels, playback restarts briefly when a recording of the channel you are watching starts or ends."
+msgstr "Se abilitata, visione e registrazione dello stesso flusso IPTV usano una sola connessione. Utile se il provider consente una sola connessione. Sui canali 4097, la visione si interrompe brevemente all'inizio o alla fine della registrazione."
+
+msgid "Enter adapter settings or disable adapter, then Save to action changed setup."
+msgstr "Configura o disabilita la scheda di rete, quindi premi Salva per applicare."
+
+msgid "Do you want to backup the image slot or create a recovery backup?"
+msgstr ""
+"Vuoi eseguire il backup dello slot dell'immagine di sistema, \n"
+"oppure creare un backup di ripristino (Recovery Backup)?"
+
+msgid "This can take up to 20 minutes for recovery backup, 6 minutes for image backup."
+msgstr ""
+"La creazione del backup di ripristino può richiedere fino a 20 minuti, \n"
+"mentre il backup dell'immagine di sistema richiede circa 6 minuti."
+
+msgid "Image backup"
+msgstr "Backup immagine (emm)"
+
+msgid "Recovery backup"
+msgstr "Backup ripristino (recovery_emmc)"
+
+msgid "The service list is reloaded."
+msgstr "La lista dei canali è stata ricaricata."
+
+msgid "Select bouquets to restore"
+msgstr "Seleziona bouquet da ripristinare"
+
+msgid "Select bouquets"
+msgstr "Seleziona i bouquet"
+
+msgid "Select bouquets to permanently remove"
+msgstr "Seleziona bouquet da eliminare"
+
+msgid "Remove selected"
+msgstr "Elimina selez."
+
+msgid "Restore selected"
+msgstr "Ripristina selez."
+
+msgid "Toggle all"
+msgstr "Inverti selezione"
 
 msgid "Two Lines + Next Event"
 msgstr "Due righe + prossimo evento"
@@ -8571,7 +8641,7 @@ msgid "Providers: "
 msgstr "Providers: "
 
 msgid "Purge deleted user bouquets"
-msgstr "Ripulire dai bouquet-utente eliminati"
+msgstr "Ripulire bouquet-utente eliminati"
 
 msgid "Put A/V receiver in standby"
 msgstr "Metti il ricevitore in Standby"
