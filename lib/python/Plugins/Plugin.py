@@ -152,8 +152,8 @@ class PluginDescriptor():
 	def __lt__(self, other):
 		if self.weight < other.weight:
 			return True
-		elif self.weight == other.weight:
-			return self.name < other.name
+		elif self.weight == other.weight:  # Alphabetical, upper and lower case sorted together.
+			return (self.name.casefold(), self.name) < (other.name.casefold(), other.name)
 		else:
 			return False
 

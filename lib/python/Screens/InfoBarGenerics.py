@@ -3149,7 +3149,7 @@ class InfoBarPlugins:
 			if isinstance(self, InfoBarChannelSelection) and self.compatible_plugin(p, "session", "servicelist") or \
 			not isinstance(self, InfoBarChannelSelection) and self.compatible_plugin(p, "session"):
 				x.append(((boundFunction(self.getPluginName, p.name), boundFunction(self.runPlugin, p), lambda: True), None, p.name))
-		x.sort(key=lambda e: e[2])  # sort by name
+		x.sort(key=lambda e: (e[2].casefold(), e[2]))  # sort by name, upper and lower case together
 		return x
 
 	def runPlugin(self, plugin):
