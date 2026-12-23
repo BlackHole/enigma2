@@ -508,6 +508,10 @@ static struct timespec eac3PlayTime;
  * the Vu+ Ultimo 4K / Duo 4K SE. The servicemp3 sink-bin fix avoids the same
  * fault by dropping the redundant E-AC3 caps event. */
 static int currentAudioBypass = -1;
+/* Vu+ Ultimo 4K / Duo 4K SE, DD+ passthrough of an input with a length: no
+ * VIDEO_GET_EVENT, see LinuxDvbReadVideoEvent(). Set at every audio start. */
+static volatile int eac3NoVideoEvents = 0;
+extern int container_ffmpeg_has_length(Context_t *context);
 static int eac3Settled = 0;
 
 /* Left, stereo or right of dual mono audio (two languages on L and R), an
@@ -1432,6 +1436,10 @@ int LinuxDvbPlay(Context_t  *context, char *type) {
          * works on the Vu+ Ultimo 4K / Duo 4K SE did */
         eac3Restart = 0;
         eac3Settled = 0;
+        /* a live input keeps the video events: the DD+ reconnect of the driver
+         * at its first picture is what gives it its sound at once on a zap */
+        eac3NoVideoEvents = LinuxDvbEac3NeedsRestart() && container_ffmpeg_has_length(context);
+        linuxdvb_printf(10, "DD+ video events: %s\n", eac3NoVideoEvents ? "off (input with a length)" : "on");
         if (writer && AUDIOTYPE_AC3_PLUS == writer->caps->dvbStreamType && LinuxDvbEac3NeedsRestart())
         {
             linuxdvb_printf(10, "DD+ passthrough start, audio restart armed\n");
@@ -2227,25 +2235,21 @@ static bool LinuxDvbVideoEventPending(int fd)
 static bool LinuxDvbReadVideoEvent(bool *progressive, bool *values)
 {
     /* Vu+ Ultimo 4K / Duo 4K SE with DD+ passthrough (OpenBh): no
-     * VIDEO_GET_EVENT. The patched OpenBh driver ("DD+ reconnect") redoes the
-     * audio routing when VIDEO_GET_EVENT reports the first picture after a DD+
-     * routing: it stops and starts the decoders again, for live channels. Here
-     * the first picture comes right after the DD+ start restart and the audio
-     * fed from memory stayed silent (TrueHD or DTS transcoded to DD+, native
-     * DD+ for seconds). The picture values then come from the answers of the
-     * driver, see LinuxDvbAskVideoInfo(), sent with v_c. Read once: the model
-     * stays. */
-    static int eac3Box = -1;
+     * VIDEO_GET_EVENT for an input with a length (a file, a stream on demand).
+     * The patched OpenBh driver ("DD+ reconnect") redoes the audio routing
+     * when VIDEO_GET_EVENT reports the first picture after a DD+ routing: it
+     * stops and starts the decoders again, for live channels. For a file the
+     * first picture comes right after the DD+ start restart and its seek, and
+     * the audio fed from memory stayed silent (TrueHD or DTS transcoded to
+     * DD+, native DD+ for seconds). The picture values then come from the
+     * answers of the driver, see LinuxDvbAskVideoInfo(), sent with v_c. A live
+     * input (IPTV) reads them: there the reconnect gives the sound at once
+     * on a zap, without it the DD+ took 5 to 7 s. */
     struct video_event evt;
     bool changed = false;
 
-    if (AUDIOTYPE_AC3_PLUS == currentAudioBypass)
-    {
-        if (eac3Box < 0)
-            eac3Box = LinuxDvbEac3NeedsRestart() ? 1 : 0;
-        if (eac3Box)
-            return false;
-    }
+    if (AUDIOTYPE_AC3_PLUS == currentAudioBypass && eac3NoVideoEvents)
+        return false;
 
     if (ioctl(videofd, VIDEO_GET_EVENT, &evt) == -1)
     {
