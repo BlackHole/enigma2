@@ -796,18 +796,23 @@ void eServiceExt3::launch()
 		else if (eConfigManager::getConfigBoolValue(options[i].key, false))
 			args.push_back(options[i].flag);
 	}
-	/* the DTS / DTS-HD and TrueHD transcoding of the audio menu (config.av.*_playback, as servicemp3 follows it): to
-	 * Dolby Digital, unless the own E-AC-3 option of the player is on for the same codec */
+	/* the DTS / DTS-HD and TrueHD transcoding of the audio menu (config.av.*_playback, as servicemp3 follows it): "ac3"
+	 * to Dolby Digital, "eac3" to Dolby Digital + (the player falls back to Dolby Digital when FFmpeg has no E-AC-3
+	 * encoder), unless the own options of the player are on for the same codec */
 	{
-		struct { const char *key, *flag, *own, *ownE; } hd[] = {
-			{ "config.av.dts_playback", "--dts-ac3", "config.misc.ext3_dts_ac3", "config.misc.ext3_dts_eac3" },
-			{ "config.av.truehd_playback", "--truehd-ac3", "config.misc.ext3_truehd_ac3", "config.misc.ext3_truehd_eac3" },
+		struct { const char *key, *flag, *flagE, *own, *ownE; } hd[] = {
+			{ "config.av.dts_playback", "--dts-ac3", "--dts-eac3", "config.misc.ext3_dts_ac3", "config.misc.ext3_dts_eac3" },
+			{ "config.av.truehd_playback", "--truehd-ac3", "--truehd-eac3", "config.misc.ext3_truehd_ac3", "config.misc.ext3_truehd_eac3" },
 		};
 		for (size_t i = 0; i < sizeof(hd) / sizeof(hd[0]); ++i)
 		{
-			if (eConfigManager::getConfigValue(hd[i].key) == "ac3" && !eConfigManager::getConfigBoolValue(hd[i].own, false) &&
-				!eConfigManager::getConfigBoolValue(hd[i].ownE, false))
+			if (eConfigManager::getConfigBoolValue(hd[i].own, false) || eConfigManager::getConfigBoolValue(hd[i].ownE, false))
+				continue;
+			const std::string mode = eConfigManager::getConfigValue(hd[i].key);
+			if (mode == "ac3")
 				args.push_back(hd[i].flag);
+			else if (mode == "eac3")
+				args.push_back(hd[i].flagE);
 		}
 	}
 
