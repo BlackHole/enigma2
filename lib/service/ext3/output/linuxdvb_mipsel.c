@@ -494,8 +494,8 @@ out:
  * a track switch does, see LinuxDvbEac3RestartState().
  * 0 = none (always, on every other box), 1 = waiting for the first DD+
  * packet, 2 = packet written. */
-/* OpenBH: the DD+ workaround of the OpenBH version that works on these two
- * models (OpenBH commits 4d2970e and 02397bd), not skyjet's version of it. */
+/* OpenBh: the DD+ workaround of the OpenBh version that works on these two
+ * models (OpenBh commits 4d2970e and 02397bd), not skyjet's version of it. */
 #define EAC3_RESTART_DELAY_MS 100
 static volatile int eac3Restart = 0;
 static struct timespec eac3PlayTime;
@@ -692,7 +692,7 @@ static bool LinuxDvbEac3NeedsRestart(void)
     if (!LinuxDvbReadProcLine("/proc/stb/info/vumodel", model, sizeof(model)) ||
         !LinuxDvbReadProcLine("/proc/stb/audio/ac3", mode, sizeof(mode)))
         return false;
-    /* OpenBH: prefixes, as the OpenBH version that works on these boxes */
+    /* OpenBh: prefixes, as the OpenBh version that works on these boxes */
     return (!strncmp(model, "ultimo4k", 8) || !strncmp(model, "duo4kse", 7)) &&
            !strncmp(mode, "passthrough", 11);
 }
@@ -706,7 +706,7 @@ static long LinuxDvbElapsedMs(const struct timespec *since)
 }
 
 /* Polled by the command loop: 1 while the restart waits, 2 (once) when it
- * is due, 0 otherwise. (OpenBH) */
+ * is due, 0 otherwise. (OpenBh) */
 int LinuxDvbEac3RestartState(void)
 {
     struct timespec now;
@@ -761,7 +761,7 @@ static int LinuxDvbMapBypassMode(int bypass, bool primary)
  * has no DTS-HD: the drivers with /proc/stb/audio/dtshd, and the Vu+ Uno 4K
  * SE, Ultimo 4K and Duo 4K SE, which have no such file.  On the Uno 4K SE an
  * AV receiver with DTS-HD shows DTS-HD MA in this mode, and a TV without any
- * DTS, connected directly, plays the same sound with and without it; OpenBH
+ * DTS, connected directly, plays the same sound with and without it; OpenBh
  * uses the mode on the Ultimo 4K and Duo 4K SE.  Other drivers may give such
  * a receiver no sound at all, so everything else stays on plain DTS.
  * EP3_DTS_HD_MODE=1 / EP3_DTS_HD_MODE=0 in the environment forces it on / off.
@@ -929,7 +929,7 @@ int LinuxDvbOpen(Context_t  *context __attribute__((unused)), char *type)
 
     linuxdvb_printf(10, "v%d a%d\n", video, audio);
 
-    if (video && videofd < 0) 
+    if (video && videofd < 0)
     {
         videofd = LinuxDvbOpenRetryOnBusy(VIDEODEV, O_RDWR | O_NONBLOCK);
 
@@ -948,7 +948,7 @@ int LinuxDvbOpen(Context_t  *context __attribute__((unused)), char *type)
         {
             linuxdvb_err("VIDEO_SELECT_SOURCE: ERROR %d, %s\n", errno, strerror(errno));
         }
-        
+
         if (ioctl(videofd, VIDEO_FREEZE, 0) == -1)
         {
             linuxdvb_err("VIDEO_FREEZE: ERROR %d, %s\n", errno, strerror(errno));
@@ -963,7 +963,7 @@ int LinuxDvbOpen(Context_t  *context __attribute__((unused)), char *type)
             LinuxDvbBuffOpen(context, type, videofd, &LinuxDVBmutex);
         }
     }
-    if (audio && audiofd < 0) 
+    if (audio && audiofd < 0)
     {
         audiofd = LinuxDvbOpenRetryOnBusy(AUDIODEV, O_RDWR | O_NONBLOCK);
 
@@ -990,7 +990,7 @@ int LinuxDvbOpen(Context_t  *context __attribute__((unused)), char *type)
             linuxdvb_err("AUDIO_SET_AV_SYNC: ERROR %d, %s\n", errno, strerror(errno));
         }
 #endif
-        
+
         if (ioctl(audiofd, AUDIO_PAUSE, 0) == -1)
         {
             linuxdvb_err("AUDIO_PAUSE: ERROR %d, %s\n", errno, strerror(errno));
@@ -1366,7 +1366,7 @@ int LinuxDvbPlay(Context_t  *context, char *type) {
             linuxdvb_err("VIDEO_PLAY: ERROR %d, %s\n", errno, strerror(errno));
             ret = cERR_LINUXDVB_ERROR;
         }
-        
+
         if (ioctl(videofd, VIDEO_CONTINUE, 0) == -1)
         {
             linuxdvb_err("VIDEO_CONTINUE: ERROR %d, %s\n", errno, strerror(errno));
@@ -1391,12 +1391,12 @@ int LinuxDvbPlay(Context_t  *context, char *type) {
 
         writer = getWriter(Encoding);
         dts_hd_pending = writer && AUDIOTYPE_DTS == writer->caps->dvbStreamType && LinuxDvbDtsHdModeUsable();
-        
+
         if (writer == NULL)
         {
             linuxdvb_err("cannot found writer for encoding %s using default\n", Encoding);
             ret = cERR_LINUXDVB_ERROR;
-        } 
+        }
         else
         {
             linuxdvb_printf(20, "found writer %s for encoding %s\n", writer->caps->name, Encoding);
@@ -1428,7 +1428,7 @@ int LinuxDvbPlay(Context_t  *context, char *type) {
             }
             timing_after_switch = 1;
         }
-        /* OpenBH: armed at every audio start, as the OpenBH version that
+        /* OpenBh: armed at every audio start, as the OpenBh version that
          * works on the Vu+ Ultimo 4K / Duo 4K SE did */
         eac3Restart = 0;
         eac3Settled = 0;
@@ -1624,7 +1624,7 @@ int LinuxDvbPause(Context_t  *context __attribute__((unused)), char *type) {
 
     getLinuxDVBMutex();
 
-    if (video && videofd != -1) 
+    if (video && videofd != -1)
     {
         if (ioctl(videofd, VIDEO_FREEZE, NULL) == -1)
         {
@@ -1632,7 +1632,7 @@ int LinuxDvbPause(Context_t  *context __attribute__((unused)), char *type) {
             ret = cERR_LINUXDVB_ERROR;
         }
     }
-    
+
     if (audio && audiofd != -1)
     {
         if (ioctl(audiofd, AUDIO_PAUSE, NULL) == -1)
@@ -1662,7 +1662,7 @@ int LinuxDvbContinue(Context_t  *context __attribute__((unused)), char * type) {
             ret = cERR_LINUXDVB_ERROR;
         }
     }
-    
+
     if (audio && audiofd != -1)
     {
         if (ioctl(audiofd, AUDIO_CONTINUE, NULL) == -1)
@@ -1671,7 +1671,7 @@ int LinuxDvbContinue(Context_t  *context __attribute__((unused)), char * type) {
             ret = cERR_LINUXDVB_ERROR;
         }
     }
-    
+
     if (isBufferedOutput)
         LinuxDvbBuffResume(context);
     else
@@ -1719,7 +1719,7 @@ int LinuxDvbAudioMute(Context_t  *context __attribute__((unused)), char *flag) {
     return ret;
 }
 
-int LinuxDvbFlush(Context_t  *context __attribute__((unused)), char * type) 
+int LinuxDvbFlush(Context_t  *context __attribute__((unused)), char * type)
 {
     return cERR_LINUXDVB_NO_ERROR;
 }
@@ -1783,7 +1783,7 @@ static bool LinuxDvbClearRestartsDecoder(int streamType, bool eac3Box)
         return false;
     /* Vu+ Ultimo 4K / Duo 4K SE: setting the DD+ bypass mode again on a
      * running DD+ decoder reconfigures the HDMI output and leaves it silent
-     * (OpenBH 02397bd). The DD+ start restart seeks by 0 s, so with a restart
+     * (OpenBh 02397bd). The DD+ start restart seeks by 0 s, so with a restart
      * here every DD+ start set the bypass mode twice and stayed silent. A DD+
      * decoder on these boxes is only ever flushed by a clear. */
     if (AUDIOTYPE_AC3_PLUS == streamType && eac3Box)
@@ -1823,7 +1823,7 @@ int LinuxDvbClear(Context_t  *context __attribute__((unused)), char *type)
                 ret = cERR_LINUXDVB_ERROR;
             }
         }
-        else if (audio && audiofd != -1) 
+        else if (audio && audiofd != -1)
         {
             if (ioctl(audiofd, AUDIO_CLEAR_BUFFER, 0) == -1)
             {
@@ -1987,7 +1987,7 @@ int LinuxDvbGetFrameCount(Context_t  *context __attribute__((unused)), unsigned 
     return cERR_LINUXDVB_NO_ERROR;
 }
 
-int LinuxDvbSwitch(Context_t  *context, char *type) 
+int LinuxDvbSwitch(Context_t  *context, char *type)
 {
     uint8_t audio = !strcmp("audio", type);
     uint8_t video = !strcmp("video", type);
@@ -2024,7 +2024,7 @@ int LinuxDvbSwitch(Context_t  *context, char *type)
                 writer = getWriter(Encoding);
                 dts_hd_pending = writer && AUDIOTYPE_DTS == writer->caps->dvbStreamType && LinuxDvbDtsHdModeUsable();
 
-                /* OpenBH (02397bd): once DD+ passthrough is up and has had
+                /* OpenBh (02397bd): once DD+ passthrough is up and has had
                  * its un-sticking restart, a later DD+ -> DD+ track switch
                  * (native Atmos <-> transcoded TrueHD) must NOT stop the
                  * decoder and re-set the bypass mode: that reconfigures the
@@ -2078,7 +2078,7 @@ int LinuxDvbSwitch(Context_t  *context, char *type)
                         ret = cERR_LINUXDVB_ERROR;
                         goto audio_switch_done;
                     }
-                } 
+                }
                 else
                 {
                     if (context->playback->isDash && writer->reset && writer->reset() < 0)
@@ -2162,7 +2162,7 @@ audio_switch_done:
                 if (writer == NULL)
                 {
                     linuxdvb_err("cannot found writer for encoding %s using default\n", Encoding);
-                } 
+                }
                 else
                 {
                     linuxdvb_printf(10, "found writer %s for encoding %s\n", writer->caps->name, Encoding);
@@ -2226,9 +2226,26 @@ static bool LinuxDvbVideoEventPending(int fd)
  */
 static bool LinuxDvbReadVideoEvent(bool *progressive, bool *values)
 {
+    /* Vu+ Ultimo 4K / Duo 4K SE with DD+ passthrough (OpenBh): no
+     * VIDEO_GET_EVENT. The patched OpenBh driver (patch_dvb_bcm7444_audio.py,
+     * "DD+ reconnect") redoes the audio routing when VIDEO_GET_EVENT reports
+     * the first picture after a DD+ routing: it stops and starts the decoders
+     * again, for live channels. Here the first picture comes right after the
+     * DD+ start restart and the audio fed from memory stayed silent (TrueHD
+     * or DTS transcoded to DD+, single-track native DD+ for seconds). The
+     * picture values then come from the driver's answers, see
+     * LinuxDvbAskVideoInfo(), sent with v_c. Read once: model and mode stay. */
+    static int eac3Box = -1;
     struct video_event evt;
     bool changed = false;
 
+    if (AUDIOTYPE_AC3_PLUS == currentAudioBypass)
+    {
+        if (eac3Box < 0)
+            eac3Box = LinuxDvbEac3NeedsRestart() ? 1 : 0;
+        if (eac3Box)
+            return false;
+    }
     if (ioctl(videofd, VIDEO_GET_EVENT, &evt) == -1)
     {
         /* the other thread has read it since the poll */
@@ -3063,19 +3080,19 @@ static int Write(void  *_context, void *_out)
        linuxdvb_err("null pointer passed\n");
        return cERR_LINUXDVB_ERROR;
     }
-    
+
     video = !strcmp("video", out->type);
     audio = !strcmp("audio", out->type);
 
     LinuxDvbAudioStartIfDeferred();
     LinuxDvbAudioReannounceIfDue();
     LinuxDvbVideoKickIfDue();
-  
-    linuxdvb_printf(20, "DataLength=%u PrivateLength=%u Pts=%"PRIu64" FrameRate=%d\n", 
+
+    linuxdvb_printf(20, "DataLength=%u PrivateLength=%u Pts=%"PRIu64" FrameRate=%d\n",
                                                     out->len, out->extralen, out->pts, out->frameRate);
     linuxdvb_printf(20, "v%d a%d\n", video, audio);
 
-    if (video) 
+    if (video)
     {
         char *Encoding = NULL;
         context->manager->video->Command(context, MANAGER_GETENCODING, &Encoding);
@@ -3094,7 +3111,7 @@ static int Write(void  *_context, void *_out)
         {
             linuxdvb_err("unknown video codec and no default writer %s\n",Encoding);
             ret = cERR_LINUXDVB_ERROR;
-        } 
+        }
         else
         {
             /* FFmpeg has no picture size: the decoder's values complete the track */
@@ -3194,7 +3211,7 @@ static int Write(void  *_context, void *_out)
         {
             linuxdvb_err("unknown audio codec %s and no default writer\n",Encoding);
             ret = cERR_LINUXDVB_ERROR;
-        } 
+        }
         else
         {
             call.fd             = audiofd;
@@ -3280,14 +3297,14 @@ static int reset(Context_t  *context, char *type)
 
     if (isBufferedOutput)
         LinuxDvbBuffFlush(context);
-    
+
     return ret;
 }
 
 static int Command(void  *_context, OutputCmd_t command, void * argument) {
     Context_t* context = (Context_t*) _context;
     int ret = cERR_LINUXDVB_NO_ERROR;
-    
+
     linuxdvb_printf(50, "Command %d\n", command);
 
     switch(command) {
