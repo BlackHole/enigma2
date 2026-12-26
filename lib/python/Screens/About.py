@@ -307,7 +307,7 @@ class About(AboutBase):
 		if isPluginInstalled("ServiceApp") and config.plugins.serviceapp.servicemp3.replace.value:
 			AboutText += _("4097 Iptv Player:\t%s\n") % config.plugins.serviceapp.servicemp3.player.value
 		else:
-			AboutText += _("4097 Iptv Player:\tDefault Player\n")
+			AboutText += _("4097 iptv player:\t%s\n") % ("FFPlayer" if SystemInfo["FFPlayerFor4097"] else _("Default Player"))
 		AboutText += _("GCC version:\t%s\n") % getGccVersion()
 		AboutText += _("Glibc version:\t%s\n") % getGlibcVersion()
 		if BoxInfo.getItem("rust"):
