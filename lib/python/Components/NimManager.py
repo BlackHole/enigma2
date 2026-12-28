@@ -1,7 +1,7 @@
 from os import access, path, F_OK
 
 from Components.About import about
-from Components.SystemInfo import SystemInfo, MODEL, CHIPSET
+from Components.SystemInfo import SystemInfo, MACHINEBUILD, CHIPSET
 from Tools.BoundFunction import boundFunction
 from Tools.Directories import fileReadXML
 

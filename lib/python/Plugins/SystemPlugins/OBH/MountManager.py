@@ -12,7 +12,7 @@ from Components.config import getConfigListEntry, ConfigSelection, NoSave
 from Components.Console import Console
 from Components.Harddisk import bytesToHumanReadable, filesystemUsage, getBlockDeviceSizeBytes
 from Components.Sources.List import List
-from Components.SystemInfo import SystemInfo, DISPLAYBRAND, MACHINENAME, UBIMB
+from Components.SystemInfo import SystemInfo, DISPLAYBRAND, MACHINEBUILD, MACHINENAME, UBIMB
 from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 from Screens.Standby import QUIT_REBOOT, TryQuitMainloop

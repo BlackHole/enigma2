@@ -9,7 +9,7 @@ from time import sleep, time
 
 from enigma import getDeviceDB, eTimer
 from Components.Console import Console
-from Components.SystemInfo import SystemInfo, MODEL
+from Components.SystemInfo import SystemInfo, MACHINEBUILD
 from Components.Task import Job, LoggingTask, ConditionTask, ReturncodePostcondition
 from Tools.CList import CList
 from Tools.Directories import fileReadLines, fileReadLine, fileWriteLines
@@ -859,7 +859,7 @@ class HarddiskManager:
 			rootMajor = None
 			# rootMinor = None
 		# print(f"[Harddisk][enumerateBlockDevices] rootMajor = '{rootMajor}'")
-		# print(f"[Harddisk][enumerateBlockDevices] Box model:{MODEL}")
+		# print(f"[Harddisk][enumerateBlockDevices] Box model:{MACHINEBUILD}")
 		for device in sorted(listdir("/sys/block")):
 			try:
 				physicalDevice = realpath(join("/sys/block", device, "device"))
@@ -868,7 +868,7 @@ class HarddiskManager:
 				continue
 			devicePath = join("/sys/block/", device)
 			data = readFile(join(devicePath, "dev"))  # This is the device's major and minor device numbers.
-			# print(f"[Harddisk][enumerateBlockDevices]  boxModel:{MODEL} device:{device} data:{data}")
+			# print(f"[Harddisk][enumerateBlockDevices]  boxModel:{MACHINEBUILD} device:{device} data:{data}")
 			if data is None:
 				print(f"[Harddisk][enumerateBlockDevices] Error: Device '{device}' ({physicalDevice}) does not appear to have valid device numbers!")
 				continue

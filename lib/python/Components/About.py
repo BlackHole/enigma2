@@ -44,15 +44,14 @@ def getCPUSpeedMHzInt(MODEL):
 		print("[About] getCPUSpeedMHzInt, /proc/cpuinfo not available")
 
 	if cpu_speed == 0:
-		if MODEL in ("h7", "h17", "sf4008", "osmio4kplus", "osmini4k"):
+		# MODEL is MACHINE, in 6.0-next.
+		if MODEL in ("h7", "h17"):
 			try:
 				with open("/sys/firmware/devicetree/base/cpus/cpu@0/clock-frequency", "rb") as f:
 					clockfrequency = f.read()
 					cpu_speed = int.from_bytes(clockfrequency, "big") // 1000000
 			except IOError:
 				cpu_speed = 1700
-		if MODEL in ("h8", "sfx6008", "sfx6018"):
-			cpu_speed = 1200
 		else:
 			try:  # Solo4K sf8008
 				with open("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq", "r") as file:

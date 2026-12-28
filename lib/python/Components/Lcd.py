@@ -3,7 +3,7 @@ from sys import maxsize
 from enigma import eDBoxLCD, eTimer, eActionMap
 
 from Components.config import config, ConfigSubsection, ConfigSelection, ConfigSlider, ConfigYesNo, ConfigNothing
-from Components.SystemInfo import SystemInfo, BOXTYPE, MODEL
+from Components.SystemInfo import SystemInfo, BOXTYPE, MACHINEBUILD, MODEL
 from Tools.Directories import fileExists
 from Screens.InfoBar import InfoBar
 from Screens.Screen import Screen
