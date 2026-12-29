@@ -540,6 +540,13 @@ class SecondInfoBar(Screen, HelpableScreen, NowNext):
 			else:
 				self["key_green"].setText(_("Green Panel"))
 			self.setEvent(self.event)
+		else:
+			self.setTitle("")
+			self["key_green"].setText("")
+			self.cbFunc = None
+			self.currentService = None
+			self.isRecording = False
+			self.event = None
 
 	def prevEvent(self):
 		if self.cbFunc is not None:
