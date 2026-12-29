@@ -497,7 +497,7 @@ class SecondInfoBar(Screen, HelpableScreen, NowNext):
 
 		self.__event_tracker = ServiceEventTracker(screen=self,
 			eventmap={
-				iPlayableService.evUpdatedEventInfo: self.getEvent
+				iPlayableService.evUpdatedEventInfo: self.eventChanged
 			}
 		)
 
@@ -509,6 +509,10 @@ class SecondInfoBar(Screen, HelpableScreen, NowNext):
 
 	def pageDown(self):
 		self["epg_description"].pageDown()
+
+	def eventChanged(self):
+		if self.shown:
+			self.getEvent()
 
 	def __Show(self):
 		if config.obhsettings.ColouredButtons.value:
