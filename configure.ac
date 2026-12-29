@@ -61,6 +61,8 @@ AC_CHECK_LIB([jpeg], [jpeg_set_defaults], [LIBJPEG_LIBS="-ljpeg"], [AC_MSG_ERROR
 AC_SUBST(LIBJPEG_LIBS)
 AC_CHECK_LIB([ungif], [DGifOpen], [LIBGIF_LIBS="-lungif"], [AC_CHECK_LIB([gif], [DGifOpen], [LIBGIF_LIBS="-lgif"], [AC_MSG_ERROR([Could not find libgif or libungif])])])
 AC_SUBST(LIBGIF_LIBS)
+AC_CHECK_LIB([webp], [WebPDecodeRGBInto], [LIBWEBP_LIBS="-lwebp"], [AC_MSG_ERROR([Could not find libwebp])])
+AC_SUBST(LIBWEBP_LIBS)
 
 AC_ARG_WITH(e2rev,
 	AS_HELP_STRING([--with-e2rev],[value of E2REV, $withval]),
@@ -92,16 +94,14 @@ AM_CONDITIONAL(VUPLUS, test `echo "$BOXTYPE" | cut -b 1-2` == "vu")
 AM_CONDITIONAL(DM800, test "$BOXTYPE" == "dm800")
 
 AM_CONDITIONAL(VUDUO2, test "$BOXTYPE" == vuduo2)
-AM_CONDITIONAL(VUDUO4K, test "$BOXTYPE" == vuduo4k)
+AM_CONDITIONAL(VUDUO4K, test "$MACHINEBUILD" == vuduo4k)
 AM_CONDITIONAL(VUDUO4KLITE, test "$BOXTYPE" == vuduo4klite)
-AM_CONDITIONAL(VUDUO4KSE, test "$BOXTYPE" == vuduo4kse)
+AM_CONDITIONAL(VUDUO4KSE, test "$MACHINEBUILD" == vuduo4kse)
 AM_CONDITIONAL(VUSOLO2, test "$BOXTYPE" == vusolo2)
 AM_CONDITIONAL(VUSOLO4K, test "$MACHINEBUILD" == vusolo4k)
 AM_CONDITIONAL(VUSOLOSE, test "$BOXTYPE" == vusolose)
 AM_CONDITIONAL(VUULTIMO, test "$BOXTYPE" == vuultimo)
-AM_CONDITIONAL(VUULTIMO4K, test "$BOXTYPE" == vuultimo4k)
 AM_CONDITIONAL(VUULTIMO4K, test "$MACHINEBUILD" == vuultimo4k)
-AM_CONDITIONAL(VUUNO, test "$BOXTYPE" == vuuno)
 AM_CONDITIONAL(VUUNO4K, test "$BOXTYPE" == vuuno4k)
 AM_CONDITIONAL(VUUNO4KSE, test "$BOXTYPE" == vuuno4kse)
 AM_CONDITIONAL(VUZERO, test "$BOXTYPE" == vuzero)
@@ -146,9 +146,9 @@ dnl Not enabled for vuduo4klite, vuultimo4k and gbquad4kpro.
 has_sw_hdr_detection=no
 if test "$MACHINEBUILD" != "gbquad4kpro" -a "$MACHINEBUILD" != "vuduo4klite" -a "$MACHINEBUILD" != "vuultimo4k" \
 	-a \( "$MACHINEBUILD" == "vuduo4k" -o "$MACHINEBUILD" == "vuduo4kse" \
-	 -o "$MACHINEBUILD" == "vusolo4k"  -o "$MACHINEBUILD" == "vuuno4k"   \
-	 -o "$MACHINEBUILD" == "vuuno4kse" -o "$MACHINEBUILD" == "vuzero4k"  \
-	 -o "$BOXTYPE" == "h7"        -o "$BOXTYPE" == "h17"       \
+	 -o "$MACHINEBUILD" == "vusolo4k" -o "$BOXTYPE" == "vuuno4k" \
+	 -o "$BOXTYPE" == "vuuno4kse" -o "$BOXTYPE" == "vuzero4k" \
+	 -o "$BOXTYPE" == "h7" -o "$BOXTYPE" == "h17" \
 	 -o "$BOXTYPE" == "gb7252" \); then
 	has_sw_hdr_detection=yes
 	AC_DEFINE(HAS_SOFTWARE_HDR_DETECTION, 1, [Enable software HDR detection via HEVC bitstream parsing])
@@ -597,7 +597,7 @@ if test `echo "$BOXTYPE" | cut -b 1-2` == "gb"; then
 	AC_DEFINE(FORCE_NO_BLENDING_ACCELERATION, 1,[define when the framebuffer acceleration does not have alphablending support, though the autodetection might indicate that it does])
 fi
 
-if test "$BOXTYPE" == "gbmv200" -o "$BOXTYPE" == "ustym4kpro" -o $MACHINEBUILD" == "dagsmv200" -o "$MACHINEBUILD" == "sf8008"; then
+if test "$BOXTYPE" == "gbmv200" -o "$BOXTYPE" == "ustym4kpro" -o "$MACHINEBUILD" == "dagsmv200" -o "$MACHINEBUILD" == "sf8008"; then
 	AC_DEFINE(HAVE_HISILICON, 1,[define add HISILICON chip])
 	AC_DEFINE(CONFIG_HISILICON_FB, 1,[define add HISILICON framebuffer blit])
 	AC_DEFINE(FORCE_ALPHABLENDING_ACCELERATION, 1,[define when the framebuffer acceleration has alphablending support, but detection slow down all])
