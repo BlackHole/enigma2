@@ -1497,9 +1497,8 @@ int LinuxDvbPlay(Context_t  *context, char *type) {
         writer = getWriter(Encoding);
         if (writer && Encoding && 0 == strncmp(Encoding, "A_HIAO/", 7))
             HisiAoPrepare();
-        if (writer && Encoding && 0 == strncmp(Encoding, "A_BCMAO/", 8))
-            BcmAoPrepare();
-        else
+        const int bcmAo = writer && Encoding && 0 == strncmp(Encoding, "A_BCMAO/", 8);
+        if (!bcmAo)
             BcmAoRelease();
         dts_hd_pending = writer && AUDIOTYPE_DTS == writer->caps->dvbStreamType && LinuxDvbDtsHdModeUsable();
 
@@ -1539,6 +1538,11 @@ int LinuxDvbPlay(Context_t  *context, char *type) {
             }
             timing_after_switch = 1;
         }
+        /* After the bypass mode, as in LinuxDvbSwitch(): with that the driver of
+         * the Vu+ 4K models connects its own decoder to HDMI again, and takes
+         * the output from a TrueHD output that runs already */
+        if (bcmAo)
+            BcmAoPrepare();
         /* OpenBh: armed at every audio start, as the OpenBh version that
          * works on the Vu+ Ultimo 4K / Duo 4K SE did */
         eac3Restart = 0;
@@ -2009,7 +2013,12 @@ int LinuxDvbClear(Context_t  *context __attribute__((unused)), char *type)
                     }
                     LinuxDvbRestoreAudioChannel();
                 }
-                else if (writer && audioRunning && LinuxDvbClearRestartsDecoder(writer->caps->dvbStreamType, eac3Box))
+                /* Not for TrueHD (bcm_ao.c), which has the codec number of AC3:
+                 * the DVB decoder has no data then. Its bypass mode takes HDMI
+                 * from the TrueHD output, which opens it again 0.2 s later, and
+                 * the next skip in that moment hung in the driver (Vu+ Duo 4K) */
+                else if (writer && audioRunning && 0 != strncmp(encoding, "A_BCMAO/", 8) &&
+                         LinuxDvbClearRestartsDecoder(writer->caps->dvbStreamType, eac3Box))
                 {
                     /* AC-3, E-AC-3 and DTS can go to the HDMI output as a
                      * bitstream. After a backward seek, a clear alone leaves the
