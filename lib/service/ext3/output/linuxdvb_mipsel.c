@@ -855,12 +855,11 @@ static int LinuxDvbMapBypassMode(int bypass, bool primary)
  * mode before the frame goes out, see LinuxDvbDtsHdStart().
  *
  * Only where the driver's DTS-HD mode is known to cope with a receiver that
- * has no DTS-HD: the drivers with /proc/stb/audio/dtshd, and the Vu+ Uno 4K
- * SE, Ultimo 4K and Duo 4K SE, which have no such file.  On the Uno 4K SE an
- * AV receiver with DTS-HD shows DTS-HD MA in this mode, and a TV without any
- * DTS, connected directly, plays the same sound with and without it; OpenBh
- * uses the mode on the Ultimo 4K and Duo 4K SE.  Other drivers may give such
- * a receiver no sound at all, so everything else stays on plain DTS.
+ * has no DTS-HD: the drivers with /proc/stb/audio/dtshd, and all Vu+ 4K
+ * models, whose drivers oe-alliance-core patches so that a receiver with DTS
+ * alone gets the DTS core.  Other drivers, those of the older Vu+ models
+ * included, may give such a receiver no sound at all, so everything else stays
+ * on plain DTS.
  * EP3_DTS_HD_MODE=1 / EP3_DTS_HD_MODE=0 in the environment forces it on / off.
  * Decided once, at the first DTS start or switch; it reads /proc files, so
  * LinuxDvbSwitch() asks before it takes the mutex.
@@ -882,8 +881,7 @@ static int LinuxDvbDtsHdModeUsable(void)
         else
             usable = STB_VUPLUS == GetSTBType() &&
                      LinuxDvbReadProcLine("/proc/stb/info/vumodel", model, sizeof(model)) &&
-                     (!strcmp(model, "uno4kse") || !strcmp(model, "ultimo4k") ||
-                      !strcmp(model, "duo4kse"));
+                     strstr(model, "4k") != NULL;
     }
     return usable;
 }
