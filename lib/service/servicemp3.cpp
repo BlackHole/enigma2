@@ -3477,6 +3477,8 @@ eServiceMP3::eServiceMP3(eServiceReference ref):
 			g_object_set(G_OBJECT(m_gst_playbin), "buffer-size", m_buffer_size, NULL);
 			if (m_sourceinfo.is_hls || m_sourceinfo.is_dash)
 				g_object_set(G_OBJECT(m_gst_playbin), "connection-speed", (guint64)(4495000LL), NULL);
+			if (m_sourceinfo.is_dash)
+				g_signal_connect(G_OBJECT(m_gst_playbin), "video-changed", G_CALLBACK(dashVideoChanged), this);
 		}
 		g_object_set (G_OBJECT (m_gst_playbin), "flags", flags, NULL);
 		g_object_set (G_OBJECT (m_gst_playbin), "uri", uri, NULL);
@@ -4045,6 +4047,99 @@ void eServiceMP3::dashRecover()
 	gst_element_set_state(m_gst_playbin, GST_STATE_PLAYING);
 }
 
+/*
+ * Some DASH MPDs expose each bitrate as a separate video stream,
+ * sometimes listing an I-frame-only/trick-play stream first.
+ * Legacy playbin selects that first stream by default, regardless
+ * of its connection-speed setting, so choose the largest normal
+ * video frame. This is deliberately restricted to MPEG-DASH.
+ */
+void eServiceMP3::selectDashVideo(GstElement *playbin)
+{
+	gint n_video = 0, current_video = -1, best_video = -1;
+	guint64 best_pixels = 0;
+
+	g_object_get(playbin, "n-video", &n_video, "current-video", &current_video, NULL);
+	for (gint vi = 0; vi < n_video; ++vi)
+	{
+		GstPad *video_pad = NULL;
+		g_signal_emit_by_name(playbin, "get-video-pad", vi, &video_pad);
+		if (!video_pad)
+			continue;
+
+		/* before the first data the caps are only on the pad it is linked to */
+		GstCaps *caps = gst_pad_get_current_caps(video_pad);
+		if (!caps)
+		{
+			GstPad *peer = gst_pad_get_peer(video_pad);
+			gst_object_unref(video_pad);
+			video_pad = peer;
+			if (!video_pad)
+				continue;
+			caps = gst_pad_get_current_caps(video_pad);
+		}
+
+		/* Reject trick-play streams when their stream ID says so. */
+		bool trick_play = false;
+		gchar *stream_id = gst_pad_get_stream_id(video_pad);
+		if (stream_id)
+		{
+			gchar *lower = g_ascii_strdown(stream_id, -1);
+			trick_play = g_strrstr(lower, "iframe") || g_strrstr(lower, "trick");
+			g_free(lower);
+			g_free(stream_id);
+		}
+		gst_object_unref(video_pad);
+		if (!caps)
+			continue;
+
+		gint width = 0, height = 0;
+		if (!gst_caps_is_empty(caps) && !gst_caps_is_any(caps))
+		{
+			const GstStructure *s = gst_caps_get_structure(caps, 0);
+			gst_structure_get_int(s, "width", &width);
+			gst_structure_get_int(s, "height", &height);
+		}
+		gst_caps_unref(caps);
+
+		eTrace("[eServiceMP3] DASH video %d: %dx%d%s",
+			vi, width, height, trick_play ? " (trick-play)" : "");
+		if (trick_play || width <= 0 || height <= 0)
+			continue;
+		const guint64 pixels = (guint64)width * (guint64)height;
+		if (pixels > best_pixels)
+		{
+			best_pixels = pixels;
+			best_video = vi;
+		}
+	}
+
+	if (best_video >= 0 && current_video != best_video)
+	{
+		eTrace("[eServiceMP3] DASH select video %d -> %d (%" G_GUINT64_FORMAT " pixels)",
+			current_video, best_video, best_pixels);
+		g_object_set(playbin, "current-video", best_video, NULL);
+	}
+}
+
+/*
+ * playbin has got (or lost) a video stream. Choosing here, before any of the
+ * streams reaches the decoder, means that playback does not start with a
+ * moment of the lowest resolution, and that it does not stay at the lowest
+ * resolution after a new Period of the MPD, where playbin starts with a new
+ * set of streams. Called from a streaming thread.
+ */
+void eServiceMP3::dashVideoChanged(GstElement *playbin, gpointer user_data)
+{
+	eServiceMP3 *_this = (eServiceMP3*)user_data;
+	gint n_video = 0;
+
+	g_object_get(playbin, "n-video", &n_video, NULL);
+	/* not while the streams of the old Period go away */
+	if (n_video > _this->m_dash_video_count.exchange(n_video) && n_video > 1)
+		selectDashVideo(playbin);
+}
+
 void eServiceMP3::disconnectAsyncSignalHandlers()
 {
 	if (!m_gst_playbin)
@@ -4074,6 +4169,7 @@ void eServiceMP3::disconnectAsyncSignalHandlers()
 	g_signal_handlers_disconnect_by_func(m_gst_playbin, (gpointer)playbinNotifySource, this);
 	g_signal_handlers_disconnect_by_func(m_gst_playbin, (gpointer)handleElementAdded, this);
 	g_signal_handlers_disconnect_by_func(m_gst_playbin, (gpointer)handleDeepElementAdded, this);
+	g_signal_handlers_disconnect_by_func(m_gst_playbin, (gpointer)dashVideoChanged, this);
 
 	GstIterator *eit = gst_bin_iterate_recurse(GST_BIN(m_gst_playbin));
 	GValue eitem = G_VALUE_INIT;
@@ -6945,76 +7041,9 @@ void eServiceMP3::gstBusCall(GstMessage *msg)
 				g_object_get (m_gst_playbin, "n-audio", &n_audio, NULL);
 				g_object_get (m_gst_playbin, "n-text", &n_text, NULL);
 
-				/*
-				 * Some DASH MPDs expose each bitrate as a separate video stream,
-				 * sometimes listing an I-frame-only/trick-play stream first.
-				 * Legacy playbin selects that first stream by default, regardless
-				 * of its connection-speed setting. Do not set current-video in
-				 * the constructor: playbin has no video selector at that point
-				 * and silently rejects the request. After preroll the pads have
-				 * real caps, so choose the largest normal video frame.
-				 * This is deliberately restricted to MPEG-DASH.
-				 */
+				/* normally done already, see dashVideoChanged() */
 				if (m_sourceinfo.is_dash && n_video > 1)
-				{
-					gint best_video = -1;
-					guint64 best_pixels = 0;
-					for (gint vi = 0; vi < n_video; ++vi)
-					{
-						GstPad *video_pad = NULL;
-						g_signal_emit_by_name(m_gst_playbin, "get-video-pad", vi, &video_pad);
-						if (!video_pad)
-							continue;
-
-						/* Reject trick-play streams when their stream ID says so. */
-						bool trick_play = false;
-						gchar *stream_id = gst_pad_get_stream_id(video_pad);
-						if (stream_id)
-						{
-							gchar *lower = g_ascii_strdown(stream_id, -1);
-							trick_play = g_strrstr(lower, "iframe") || g_strrstr(lower, "trick");
-							g_free(lower);
-							g_free(stream_id);
-						}
-
-						GstCaps *caps = gst_pad_get_current_caps(video_pad);
-						gst_object_unref(video_pad);
-						if (!caps)
-							continue;
-
-						gint width = 0, height = 0;
-						if (!gst_caps_is_empty(caps) && !gst_caps_is_any(caps))
-						{
-							const GstStructure *s = gst_caps_get_structure(caps, 0);
-							gst_structure_get_int(s, "width", &width);
-							gst_structure_get_int(s, "height", &height);
-						}
-						gst_caps_unref(caps);
-
-						eTrace("[eServiceMP3] DASH video %d: %dx%d%s",
-							vi, width, height, trick_play ? " (trick-play)" : "");
-						if (trick_play || width <= 0 || height <= 0)
-							continue;
-						const guint64 pixels = (guint64)width * (guint64)height;
-						if (pixels > best_pixels)
-						{
-							best_pixels = pixels;
-							best_video = vi;
-						}
-					}
-
-					if (best_video >= 0)
-					{
-						gint current_video = -1;
-						g_object_get(m_gst_playbin, "current-video", &current_video, NULL);
-						if (current_video != best_video)
-						{
-							eTrace("[eServiceMP3] DASH select video %d -> %d (%" G_GUINT64_FORMAT " pixels)",
-								current_video, best_video, best_pixels);
-							g_object_set(m_gst_playbin, "current-video", best_video, NULL);
-						}
-					}
-				}
+					selectDashVideo(m_gst_playbin);
 
 				eTrace("[eServiceMP3] async-done - %d video, %d audio, %d subtitle", n_video, n_audio, n_text);
 
