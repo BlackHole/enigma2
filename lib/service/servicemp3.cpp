@@ -4122,6 +4122,16 @@ void eServiceMP3::selectDashVideo(GstElement *playbin)
 	}
 }
 
+/* the pad of the video stream that is playing: the others get no data, and may have no caps. To be unreffed */
+GstPad *eServiceMP3::currentVideoPad(GstElement *playbin)
+{
+	gint current_video = -1;
+	GstPad *pad = NULL;
+	g_object_get(playbin, "current-video", &current_video, NULL);
+	g_signal_emit_by_name(playbin, "get-video-pad", current_video > 0 ? current_video : 0, &pad);
+	return pad;
+}
+
 /*
  * playbin has got (or lost) a video stream. Choosing here, before any of the
  * streams reaches the decoder, means that playback does not start with a
@@ -4997,6 +5007,21 @@ void eServiceMP3::startHDRProbe()
 	GstIterator *eit = gst_bin_iterate_recurse(GST_BIN(m_gst_playbin));
 	GValue eitem = G_VALUE_INIT;
 	bool edone = false;
+
+	/* DASH has one such pad per bitrate, and only the one that is playing gets data */
+	if (m_sourceinfo.is_dash && (hevc_pad = currentVideoPad(m_gst_playbin)))
+	{
+		GstCaps *caps = gst_pad_get_current_caps(hevc_pad);
+		edone = caps && gst_caps_get_size(caps) > 0 &&
+			g_str_has_prefix(gst_structure_get_name(gst_caps_get_structure(caps, 0)), "video/x-h265");
+		if (caps)
+			gst_caps_unref(caps);
+		if (!edone)
+		{
+			gst_object_unref(hevc_pad);
+			hevc_pad = NULL;
+		}
+	}
 	while (!edone)
 	{
 		switch (gst_iterator_next(eit, &eitem))
@@ -5199,8 +5224,7 @@ void eServiceMP3::updateHDRFromVideoPad()
 	int hdr = -1;
 
 	/* primary: playbin video pad (pre-sink, carries parsed caps with native video) */
-	GstPad *pad = 0;
-	g_signal_emit_by_name(m_gst_playbin, "get-video-pad", 0, &pad);
+	GstPad *pad = currentVideoPad(m_gst_playbin);
 	if (pad)
 	{
 		GstCaps *caps = gst_pad_get_current_caps(pad);
@@ -5282,10 +5306,17 @@ void eServiceMP3::installBitrateProbes(int n_video, int n_audio)
 {
 	auto install = [](GstPad *pad, byteCounterPtr &counter) -> bool
 	{
-		if (g_object_get_qdata(G_OBJECT(pad), byteCounterProbeQuark()))
-			return false;
-		g_object_set_qdata(G_OBJECT(pad), byteCounterProbeQuark(), GUINT_TO_POINTER(1));
+		ByteCounterProbeData *old = static_cast<ByteCounterProbeData*>(g_object_get_qdata(G_OBJECT(pad), byteCounterProbeQuark()));
+		if (old)
+		{
+			/* counted already, but another stream may have been playing since */
+			if (counter == old->counter)
+				return false;
+			counter = old->counter;
+			return true;
+		}
 		counter = std::make_shared<std::atomic<guint64> >(0);
+		g_object_set_qdata_full(G_OBJECT(pad), byteCounterProbeQuark(), new ByteCounterProbeData{counter}, freeByteCounterProbeData);
 		ByteCounterProbeData *data = new ByteCounterProbeData{counter};
 		gst_pad_add_probe(pad, (GstPadProbeType)(GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_BUFFER_LIST),
 			byteCounterProbe, data, freeByteCounterProbeData);
@@ -5294,12 +5325,11 @@ void eServiceMP3::installBitrateProbes(int n_video, int n_audio)
 
 	if (n_video > 0)
 	{
-		GstPad *pad = NULL;
-		g_signal_emit_by_name(m_gst_playbin, "get-video-pad", 0, &pad);
+		GstPad *pad = currentVideoPad(m_gst_playbin);
 		if (pad)
 		{
 			if (install(pad, m_video_byte_counter))
-				m_br_last_video_bytes = 0;
+				m_br_last_video_bytes = m_video_byte_counter->load(std::memory_order_relaxed);
 			gst_object_unref(pad);
 		}
 	}
@@ -5312,7 +5342,7 @@ void eServiceMP3::installBitrateProbes(int n_video, int n_audio)
 		if (!pad)
 			continue;
 		if (install(pad, m_audio_byte_counters[i]) && i == m_br_audio_idx)
-			m_br_last_audio_bytes = 0;
+			m_br_last_audio_bytes = m_audio_byte_counters[i]->load(std::memory_order_relaxed);
 		gst_object_unref(pad);
 	}
 }

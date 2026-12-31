@@ -531,6 +531,7 @@ private:
 	static void handleElementAdded(GstBin *bin, GstElement *element, gpointer user_data);
 	static void handleDeepElementAdded(GstBin *bin, GstBin *sub_bin, GstElement *element, gpointer user_data);
 	static void selectDashVideo(GstElement *playbin);
+	static GstPad *currentVideoPad(GstElement *playbin);
 	static void dashVideoChanged(GstElement *playbin, gpointer user_data);
 	std::atomic<int> m_dash_video_count{0};
 	void disconnectAsyncSignalHandlers();
